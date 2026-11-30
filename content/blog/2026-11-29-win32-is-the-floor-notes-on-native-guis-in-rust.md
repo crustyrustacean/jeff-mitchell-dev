@@ -4,9 +4,11 @@ date = 2026-11-29
 description = "A working-session field report: native Win32 in Rust with the windows crate, WndProc as the origin of evil, unsafe as an architecture, and the GUI concepts (event loops, state flow, retained vs immediate mode) I'd been missing all along."
 categories = ["Field Notes"]
 tags = ["rust", "windows", "win32", "gui", "unsafe"]
-draft = true
+draft = false
 aliases = ["/2026-11-29-win32-is-the-floor-notes-on-native-guis-in-rust"]
 +++
+
+When the coding journey first started, I had this bizarre desire to build *native* Windows apps...*from scratch*...with nothing but `win32` and my then non-existent skill set. Biting off more than I can chew? Always.
 
 I've always struggled with GUI apps. Not the "hello world" part — everyone can make a window appear. The part that never clicked was *how to lay things out* and *how data is supposed to flow*. Every framework I picked up seemed to want me to already know something nobody had told me. So this week I sat down and went underneath all of them, all the way to the floor: raw Win32, in Rust, with nothing but Microsoft's `windows` crate between me and the API.
 
@@ -29,7 +31,7 @@ The numbers, measured rather than remembered:
 
 That's it. A self-contained native executable you could email to someone. No redistributables, no web stack, no runtime download. For a solo developer making tools for themselves, this trade is *excellent*, and I don't think it gets said loudly enough.
 
-The friction is real, though, and it has a specific shape. The `windows` crate is feature-gated by Win32 namespace, and unresolved-import errors don't tell you which feature to add. Signatures drift between *minor* releases of the crate — my first build, written from memory of the C API, hit five of them at once (`FillRect` now takes the brush by value; `hCursor` is no longer an `Option`; and so on). The escape hatch is a good one: the generated bindings are just Rust source sitting in your cargo registry, greppable. **Trust the generated source over your memory of the C API.**
+The friction is real, though, and it has a specific shape. The `windows` crate is feature-gated by Win32 namespace, and unresolved-import errors don't tell you which feature to add. Signatures drift between *minor* releases of the crate — my first build, written from 2021 era memory of the C API, hit five of them at once (`FillRect` now takes the brush by value; `hCursor` is no longer an `Option`; and so on). The escape hatch is a good one: the generated bindings are just Rust source sitting in your cargo registry, greppable. **Trust the generated source over your memory of the C API.**
 
 ## WndProc is the origin of evil
 
@@ -50,7 +52,7 @@ That's not a stylistic preference — it's how `std` itself is built. `File::ope
 The structure has three layers:
 
 1. **The floor** — `windows::Win32::*`. Raw, unsafe, C rules. Exactly one module may name it.
-2. **The wrappers** — thin owning types that *uphold invariants* the floor violates. A brush that deletes itself on `Drop`. The test for each wrapper: can safe code above it, used however naively, cause UB or a leak? If no, the wrapper is sound.
+2. **The wrappers** — thin owning types that *uphold invariants* the floor violates. A brush that deletes itself on `Drop`. The test for each wrapper: can safe code above it, used however naively, cause undefined behaviour or a leak? If no, the wrapper is sound.
 3. **The app** — ordinary safe Rust, under `#![forbid(unsafe_code)]`. "The app logic never touches Win32 directly" stops being a convention and becomes a compiler-certified theorem.
 
 There's one place the plan doesn't survive contact with reality, and it's the interesting one: `WndProc` is the floor reaching *up* into your code. The OS calls you directly — you can't wrap a callback the way you wrap `CreateSolidBrush`. That junction gets its own structure, an *airlock*:
@@ -64,7 +66,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 ```
 
-`RefCell` at the airlock converts the silent-UB reentrancy hazard into a panic you can actually debug. "Safe" ends up meaning *UB impossible, panics possible, remaining invariants documented* — which is exactly the standard `std` holds itself to. Not a cop-out; a defensible philosophy.
+`RefCell` at the airlock converts the silent-undefined behaviour reentrancy hazard into a panic you can actually debug. "Safe" ends up meaning *undefined behaviour impossible, panics possible, remaining invariants documented* — which is exactly the standard `std` holds itself to. Not a cop-out; a defensible philosophy.
 
 ## The part that finally made GUIs click
 
