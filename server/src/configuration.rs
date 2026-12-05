@@ -6,6 +6,7 @@ use confik::{Configuration, EnvSource, FileSource};
 #[derive(Configuration, Clone, Debug)]
 pub struct Settings {
     pub application: ApplicationSettings,
+    pub auth: AuthSettings,
 }
 
 #[derive(Configuration, Clone, Debug)]
@@ -14,6 +15,28 @@ pub struct ApplicationSettings {
     pub host: String,
     pub static_dir: String,
     pub templates_glob: String,
+}
+
+#[derive(Configuration, Clone, Debug)]
+pub struct AuthSettings {
+    /// Argon2id PHC-format hash of the control panel password.
+    pub password_hash: String,
+    /// Base64-encoded session master key, ≥64 random bytes
+    /// (`head -c 64 /dev/urandom | base64`). actix-session's cookie store
+    /// requires at least 64 bytes and panics on shorter keys at startup.
+    pub session_key: String,
+    /// How long a login session stays valid, in seconds.
+    pub session_max_age_secs: u64,
+    /// Set the `Secure` cookie attribute. Production must keep this true;
+    /// local http development and test harnesses may disable it.
+    #[confik(default = true)]
+    pub cookie_secure: bool,
+    /// Sustained allowed login rate, events per second, per client IP.
+    #[confik(default = 0.1)]
+    pub login_rate_per_sec: f64,
+    /// Login burst allowance above the sustained rate, per client IP.
+    #[confik(default = 5.0)]
+    pub login_burst: f64,
 }
 
 pub fn get_configuration() -> Result<Settings, confik::Error> {
@@ -87,6 +110,11 @@ mod tests {
             host = "0.0.0.0"
             static_dir = "static"
             templates_glob = "templates/**/*.html"
+
+            [auth]
+            password_hash = "test-hash"
+            session_key = "dGVzdC1rZXktZGV2LW9ubHktZm9yLWNvbmZpZy10ZXN0cy0tLWFhYWFhYWFhYWFhYWFhYQ=="
+            session_max_age_secs = 3600
         "#;
         let local = r#"
             [application]
@@ -103,6 +131,12 @@ mod tests {
         assert_eq!(settings.application.host, "127.0.0.1");
         assert_eq!(settings.application.static_dir, "static");
         assert_eq!(settings.application.templates_glob, "templates/**/*.html");
+        assert_eq!(settings.auth.password_hash, "test-hash");
+        assert_eq!(settings.auth.session_max_age_secs, 3600);
+        // Defaults: Secure cookies and a slow sustained login rate.
+        assert!(settings.auth.cookie_secure);
+        assert!((settings.auth.login_rate_per_sec - 0.1).abs() < f64::EPSILON);
+        assert!((settings.auth.login_burst - 5.0).abs() < f64::EPSILON);
     }
 
     #[test]

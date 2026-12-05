@@ -52,7 +52,7 @@ pub struct TestApp {
     pub address: String,
     #[allow(dead_code)]
     pub port: u16,
-    api_client: reqwest::Client,
+    pub(crate) api_client: reqwest::Client,
 }
 
 impl TestApp {
@@ -88,11 +88,75 @@ pub async fn spawn_app_with_static_dir(static_dir: impl Into<String>) -> TestApp
     spawn_app_with(configuration, template_renderer).await
 }
 
+pub async fn spawn_app_with_auth() -> TestApp {
+    let configuration = test_configuration_with_password();
+    let template_renderer: Arc<dyn TemplateRenderer> = Arc::new(
+        TeraRenderer::new(&configuration.application.templates_glob)
+            .expect("Failed to build the template renderer."),
+    );
+    spawn_app_with(configuration, template_renderer).await
+}
+
+pub async fn spawn_app_rate_limited() -> TestApp {
+    let configuration = test_configuration_rate_limited();
+    let template_renderer: Arc<dyn TemplateRenderer> = Arc::new(
+        TeraRenderer::new(&configuration.application.templates_glob)
+            .expect("Failed to build the template renderer."),
+    );
+    spawn_app_with(configuration, template_renderer).await
+}
+
+impl TestApp {
+    /// POSTs login credentials and stores the returned session cookie on
+    /// the test client, authenticating subsequent requests.
+    pub async fn login(&self, password: &str) -> reqwest::Response {
+        self.api_client
+            .post(format!("{}/admin/login", self.address))
+            .form(&[("password", password)])
+            .send()
+            .await
+            .expect("Failed to execute login request.")
+    }
+
+    pub async fn post(&self, path: &str) -> reqwest::Response {
+        self.api_client
+            .post(format!("{}{path}", self.address))
+            .send()
+            .await
+            .expect("Failed to execute request.")
+    }
+}
+
 fn test_configuration() -> Settings {
     let mut c = get_configuration().expect("Failed to read configuration.");
     c.application.port = 0;
+    // Tests log in over plain http on loopback; the Secure cookie attribute
+    // would stop reqwest from round-tripping the session cookie.
+    c.auth.cookie_secure = false;
+    // Tight limiter settings are irrelevant to most tests; login tests
+    // override the whole auth block via `test_configuration_with`.
     c
 }
+
+/// Configuration with a known password, fresh rate limiter, and — for the
+/// rate-limit test — a deterministic limiter: burst 0 and a near-zero rate
+/// mean only the FIRST attempt ever passes, whatever argon2's speed.
+pub fn test_configuration_with_password() -> Settings {
+    let mut c = test_configuration();
+    c.auth.password_hash = TEST_PASSWORD_HASH.into();
+    c
+}
+
+pub fn test_configuration_rate_limited() -> Settings {
+    let mut c = test_configuration_with_password();
+    c.auth.login_rate_per_sec = 0.001;
+    c.auth.login_burst = 0.0;
+    c
+}
+
+pub const TEST_PASSWORD: &str = "correct-horse-battery-staple";
+// PHC string for TEST_PASSWORD at argon2id defaults (m=65536,t=3,p=4).
+pub const TEST_PASSWORD_HASH: &str = "$argon2id$v=19$m=65536,t=3,p=4$rpXwZDz1bcFIEE3Gl0h1NA$p+mWMvnec8W50bHgscgrKv3pavLjdTw28lDX6G18YDY";
 
 async fn spawn_app_with(
     configuration: Settings,
@@ -108,6 +172,9 @@ async fn spawn_app_with(
 
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // Retain the session cookie issued by /admin/login so tests can
+        // make authenticated requests after logging in.
+        .cookie_store(true)
         .build()
         .unwrap();
 

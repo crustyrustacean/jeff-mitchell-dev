@@ -1,12 +1,20 @@
 // src/startup.rs
 
 // dependencies
+use crate::auth::limiter::LoginRateLimiter;
+use crate::auth::middleware::RequireAdmin;
+use crate::auth::routes::{get_login_page, post_login, post_logout};
+use crate::auth::session::{Argon2Verifier, PasswordVerifier};
 use crate::configuration::Settings;
 use crate::routes::{api, frontend};
 use crate::template::TemplateRenderer;
 use actix_files::Files;
+use actix_session::storage::CookieSessionStore;
+use actix_session::{SessionMiddleware, config::PersistentSession};
+use actix_web::cookie::{Key, SameSite};
 use actix_web::dev::Server;
 use actix_web::{App, HttpResponse, HttpServer, web, web::Data};
+use base64::Engine as _;
 use std::net::TcpListener;
 use std::sync::Arc;
 use tracing_actix_web::TracingLogger;
@@ -27,12 +35,7 @@ impl Application {
         );
         let listener = TcpListener::bind(address)?;
         let port = listener.local_addr()?.port();
-        let server = run(
-            listener,
-            template_renderer,
-            configuration.application.static_dir,
-        )
-        .await?;
+        let server = run(listener, template_renderer, configuration).await?;
         Ok(Self { port, server })
     }
 
@@ -45,24 +48,78 @@ impl Application {
     }
 }
 
+fn session_key_from_base64(encoded: &str) -> Result<Key, anyhow::Error> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|e| anyhow::Error::msg(e.to_string()))
+        .and_then(|raw| match raw.len() {
+            // ≥64: the cookie-session store derives per-purpose keys and
+            // panics on shorter master keys at startup.
+            n if n >= 64 => Ok(raw),
+            other => Err(anyhow::Error::msg(format!(
+                "auth.session_key must decode to at least 64 bytes, got {other}"
+            ))),
+        })?;
+    Ok(Key::from(&raw))
+}
+
 async fn run(
     listener: TcpListener,
     template_renderer: Arc<dyn TemplateRenderer>,
-    static_dir: String,
+    configuration: Settings,
 ) -> Result<Server, anyhow::Error> {
     let template_renderer = Data::from(template_renderer);
+
+    let key = session_key_from_base64(&configuration.auth.session_key)?;
+    let cookie_secure = configuration.auth.cookie_secure;
+
+    let verifier: Arc<dyn PasswordVerifier> = Arc::new(Argon2Verifier::new(
+        configuration.auth.password_hash.clone(),
+    ));
+    let rate_limiter = Data::new(LoginRateLimiter::new(
+        configuration.auth.login_rate_per_sec,
+        configuration.auth.login_burst,
+    )?);
+
     let server = HttpServer::new(move || {
         App::new()
             .wrap(TracingLogger::default())
+            .wrap(
+                SessionMiddleware::builder(CookieSessionStore::default(), key.clone())
+                    .cookie_name("jmd_admin_session".to_owned())
+                    .cookie_secure(cookie_secure)
+                    .cookie_http_only(true)
+                    .cookie_same_site(SameSite::Lax)
+                    .session_lifecycle(PersistentSession::default().session_ttl(
+                        actix_web::cookie::time::Duration::seconds(
+                            configuration.auth.session_max_age_secs as i64,
+                        ),
+                    ))
+                    .build(),
+            )
             .route("/", web::get().to(frontend::get_index_page))
             .service(web::scope("/api/v1").route("/health_check", web::get().to(api::health_check)))
             .service(
-                Files::new("/static", static_dir.clone())
+                web::scope("/admin")
+                    .route("/login", web::get().to(get_login_page))
+                    .route("/login", web::post().to(post_login))
+                    .service(
+                        // Guarded: the panel and logout require an admin session.
+                        web::scope("")
+                            .wrap(RequireAdmin)
+                            .route("", web::get().to(frontend::get_admin_page))
+                            .route("/logout", web::post().to(post_logout)),
+                    ),
+            )
+            .service(
+                Files::new("/static", configuration.application.static_dir.clone())
                     .prefer_utf8(true)
                     .default_handler(web::to(HttpResponse::NotFound)),
             )
             .default_service(web::to(frontend::not_found))
             .app_data(template_renderer.clone())
+            .app_data(rate_limiter.clone())
+            .app_data(Data::from(verifier.clone()))
     })
     .listen(listener)?
     .run();
