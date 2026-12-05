@@ -42,17 +42,19 @@
                 ></button>
             </div>
         </div>
-        <nav class="admin-nav" aria-label="Control panel">
-            <span class="admin-nav-mark">Control Panel</span>
-            <a href="https://jeff-mitchell.dev/">&larr; Back to site</a>
-            {% block admin_nav %}{% endblock admin_nav %}
-        </nav>
     </header>
     <main>
         {% block content %}{% endblock content %}
     </main>
     <footer>
-        <p>&copy; Jeffery D. Mitchell &middot; Control Panel</p>
+        <div class="footer-inner">
+            <p class="footer-copyright">&copy; Jeffery D. Mitchell</p>
+            <nav class="footer-nav" aria-label="Control panel">
+                <a href="https://jeff-mitchell.dev/">&larr; Back to site</a>
+                {% block footer_nav %}{% endblock footer_nav %}
+            </nav>
+            <p class="footer-powered">Control Panel</p>
+        </div>
     </footer>
     <script type="module" src="/static/admin.js"></script>
     <script type="module" src="/static/datastar.js?v=5"></script>

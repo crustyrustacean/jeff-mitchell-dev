@@ -262,39 +262,6 @@
         }
     }
 
-    /* Control-panel nav row under the site header — mirrors the site's
-       footer-nav treatment (small, heading font, quiet links). */
-    .admin-nav {
-        display: flex;
-        align-items: baseline;
-        gap: 1.25rem;
-        max-inline-size: var(--max-width);
-        margin-inline: auto;
-        padding-block: 0.9rem;
-        padding-inline: var(--gutter);
-        font-family: var(--font-heading);
-        font-size: 0.85rem;
-        border-block-end: 1px solid var(--color-border-light);
-
-        & a {
-            color: var(--color-text-light);
-            text-decoration: none;
-
-            &:hover {
-                color: var(--color-link);
-                text-decoration: underline;
-            }
-        }
-    }
-
-    .admin-nav-mark {
-        font-weight: 600;
-        color: var(--color-accent);
-        letter-spacing: 0.02em;
-        text-transform: uppercase;
-        font-size: 0.75rem;
-    }
-
     main {
         flex: 1;
         inline-size: 100%;
@@ -324,6 +291,47 @@
 
             &:hover {
                 color: var(--color-link);
+            }
+        }
+
+        /* Mirror the site's footer: nav links with 8px block padding for
+           the 44px touch target and hairline separators between links. */
+        .footer-inner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 0.5rem 1.5rem;
+        }
+
+        .footer-copyright,
+        .footer-powered {
+            margin-block-end: 0;
+            white-space: nowrap;
+        }
+
+        .footer-nav {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+
+            & a {
+                display: inline-block;
+                padding: 8px 0.6rem;
+                text-decoration: none;
+                color: var(--color-text-light);
+
+                &:hover {
+                    color: var(--color-link);
+                }
+            }
+
+            & a:first-child {
+                padding-inline-start: 0;
+            }
+
+            & a + a {
+                border-inline-start: 1px solid var(--color-border);
             }
         }
     }
