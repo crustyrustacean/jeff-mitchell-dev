@@ -13,7 +13,6 @@
 @layer tokens {
     :root {
         color-scheme: dark;
-
         /* Dark theme palette — mirrored from frontend styles/main.scss */
         --color-text: #d4d4d4;
         --color-text-light: #a0a0a0;
@@ -40,6 +39,24 @@
         --gutter: 1.5rem;
         --radius-sm: 4px;
         --radius-md: 6px;
+    }
+
+    /* Light theme — mirrored from frontend styles/main.scss */
+    [data-theme="light"] {
+        color-scheme: light;
+
+        --color-text: #333;
+        --color-text-light: #666;
+        --color-text-lighter: #6e6e6e;
+        --color-text-muted: #6b6b6b;
+        --color-link: #2a7ae2;
+        --color-link-hover: #1a5fb4;
+        --color-bg: #fff;
+        --color-bg-soft: #fafafa;
+        --color-border: #e2e2e2;
+        --color-border-light: #f0f0f0;
+        --color-accent: #2a7ae2;
+        --color-accent-subtle: #eef4fc;
     }
 
     @media (width <= 768px) {
@@ -245,6 +262,39 @@
         }
     }
 
+    /* Control-panel nav row under the site header — mirrors the site's
+       footer-nav treatment (small, heading font, quiet links). */
+    .admin-nav {
+        display: flex;
+        align-items: baseline;
+        gap: 1.25rem;
+        max-inline-size: var(--max-width);
+        margin-inline: auto;
+        padding-block: 0.9rem;
+        padding-inline: var(--gutter);
+        font-family: var(--font-heading);
+        font-size: 0.85rem;
+        border-block-end: 1px solid var(--color-border-light);
+
+        & a {
+            color: var(--color-text-light);
+            text-decoration: none;
+
+            &:hover {
+                color: var(--color-link);
+                text-decoration: underline;
+            }
+        }
+    }
+
+    .admin-nav-mark {
+        font-weight: 600;
+        color: var(--color-accent);
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        font-size: 0.75rem;
+    }
+
     main {
         flex: 1;
         inline-size: 100%;
@@ -280,6 +330,81 @@
 }
 
 @layer components {
+    /* Header chrome shared with the site (mirrors styles/main.scss). */
+    .header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        max-width: var(--max-width);
+        margin: 0 auto;
+        padding: 0 var(--gutter);
+    }
+
+    .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        flex-shrink: 0;
+    }
+
+    .theme-toggle {
+        flex-shrink: 0;
+        background: none;
+        border: 1px solid var(--color-border);
+        border-radius: 6px;
+        font-size: 1.2rem;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0.35rem 0.6rem;
+        color: var(--color-text-light);
+        transition: border-color 0.2s, color 0.2s;
+        margin-top: 0.2rem;
+        font-family: var(--font-heading);
+
+        &:hover {
+            border-color: var(--color-accent);
+            color: var(--color-accent);
+        }
+    }
+
+    .login-page {
+        display: grid;
+        place-items: center;
+        padding-block: 3rem;
+    }
+
+    .login-form {
+        display: grid;
+        gap: 1rem;
+        inline-size: min(100%, 22rem);
+        padding: 2rem;
+        background-color: var(--color-bg-soft);
+        border: 1px solid var(--color-border-light);
+        border-radius: var(--radius-md);
+
+        & label {
+            font-family: var(--font-heading);
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: var(--color-text-light);
+        }
+
+        & button {
+            justify-self: start;
+        }
+    }
+
+    .admin-page {
+        & h3 {
+            font-size: 1.2rem;
+            margin-block-end: 0.75rem;
+        }
+
+        & .logout-form {
+            margin-block-start: 2rem;
+        }
+    }
+
     .error-page {
         text-align: center;
         padding-block: 4rem;

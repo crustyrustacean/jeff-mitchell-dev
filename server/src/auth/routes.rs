@@ -81,10 +81,13 @@ pub async fn post_login(
     }
 }
 
-/// `POST /admin/logout` — purge the session, back to the login page.
+/// `POST /admin/logout` — purge the session, back to the site's landing page.
 pub async fn post_logout(req: HttpRequest) -> HttpResponse {
     clear_admin_session(&req);
     HttpResponse::Found()
-        .insert_header((actix_web::http::header::LOCATION, "/admin/login"))
+        .insert_header((
+            actix_web::http::header::LOCATION,
+            "https://jeff-mitchell.dev/",
+        ))
         .finish()
 }

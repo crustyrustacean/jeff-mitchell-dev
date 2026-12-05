@@ -3,20 +3,58 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>jeff-mitchell.dev | {{ title }}</title>
+    <script>
+        // Theme bootstrap — mirrored from the site's templates/base.html so
+        // first paint already carries the chosen theme (no light flash in
+        // dark mode). admin.js skips itself when this has run.
+        (function () {
+            let stored = null;
+            try {
+                stored = localStorage.getItem("theme");
+            } catch (e) {}
+            const theme =
+                stored === "dark" || stored === "light"
+                    ? stored
+                    : window.matchMedia &&
+                        window.matchMedia("(prefers-color-scheme: dark)").matches
+                      ? "dark"
+                      : "light";
+            document.documentElement.setAttribute("data-theme", theme);
+        })();
+    </script>
+    <title>{% block title %}Control Panel | jeff-mitchell.dev{% endblock %}</title>
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" type="image/png" href="https://jeff-mitchell.dev/static/favicon.png">
     <link rel="stylesheet" href="/static/screen.css">
 </head>
 <body>
-    <header id="header">
-        <h1>{{ header }}</h1>
-        <h2>{{ sub_header }}</h2>
+    <header>
+        <div class="header-row">
+            <div>
+                <h1><a href="https://jeff-mitchell.dev/">jeff-mitchell.dev</a></h1>
+                <h2>Writing about building the things mostly in Rust...mostly...</h2>
+            </div>
+            <div class="header-actions">
+                <button
+                    class="theme-toggle"
+                    type="button"
+                    aria-label="Toggle dark mode"
+                ></button>
+            </div>
+        </div>
+        <nav class="admin-nav" aria-label="Control panel">
+            <span class="admin-nav-mark">Control Panel</span>
+            <a href="https://jeff-mitchell.dev/">&larr; Back to site</a>
+            {% block admin_nav %}{% endblock admin_nav %}
+        </nav>
     </header>
-    <main id="main">
+    <main>
         {% block content %}{% endblock content %}
     </main>
-    <footer id="footer">
-        <p>&copy; 2026 | Jeffery D. Mitchell</p>
+    <footer>
+        <p>&copy; Jeffery D. Mitchell &middot; Control Panel</p>
     </footer>
+    <script type="module" src="/static/admin.js"></script>
     <script type="module" src="/static/datastar.js?v=5"></script>
 </body>
 </html>
