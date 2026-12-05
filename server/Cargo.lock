@@ -2410,6 +2410,7 @@ dependencies = [
  "base64 0.22.1",
  "confik",
  "flux-limiter",
+ "http-body-util",
  "octocrab",
  "reqwest",
  "serde",

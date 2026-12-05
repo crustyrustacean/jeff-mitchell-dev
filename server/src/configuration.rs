@@ -49,10 +49,33 @@ pub struct GithubSettings {
     /// Branch the panel reads and (in phase 2) writes.
     #[confik(default = "trunk")]
     pub branch: String,
-    /// Fine-grained PAT with `contents: read` on this repository.
-    /// Unauthenticated access works for public repos but is rate-limited.
+    /// GitHub App ID. Preferred over a token in production: App
+    /// installation tokens never expire from the operator's point of view
+    /// (they are minted and refreshed in-process) and get 5,000 req/h.
+    #[confik(default)]
+    pub app_id: Option<u64>,
+    /// PEM-encoded RSA private key belonging to the App.
+    #[confik(default)]
+    pub app_private_key: Option<String>,
+    /// The App's installation ID on this repository.
+    #[confik(default)]
+    pub installation_id: Option<u64>,
+    /// Fine-grained PAT with `contents: read` on this repository. A
+    /// fallback for local development; unauthenticated access works for
+    /// public repos but is rate-limited to 60 req/h per IP.
     #[confik(default)]
     pub token: Option<String>,
+}
+
+impl GithubSettings {
+    pub fn auth(&self) -> crate::github::GithubAuth {
+        crate::github::GithubAuth {
+            app_id: self.app_id,
+            app_private_key: self.app_private_key.clone(),
+            installation_id: self.installation_id,
+            personal_token: self.token.clone(),
+        }
+    }
 }
 
 pub fn get_configuration() -> Result<Settings, confik::Error> {
@@ -162,6 +185,31 @@ mod tests {
         // Branch default is trunk.
         assert_eq!(settings.github.branch, "trunk");
         assert_eq!(settings.github.token, None);
+        assert_eq!(settings.github.app_id, None);
+        assert_eq!(settings.github.installation_id, None);
+        assert!(!settings.github.auth().is_configured());
+    }
+
+    #[test]
+    fn github_app_settings_are_read_from_the_environment() {
+        let mut c = get_configuration().expect("base config");
+        c.github.app_id = Some(12345);
+        c.github.installation_id = Some(6789);
+        c.github.app_private_key = Some(
+            "-----BEGIN RSA PRIVATE KEY-----
+..."
+            .into(),
+        );
+        let auth = c.github.auth();
+        assert_eq!(auth.app_id, Some(12345));
+        assert_eq!(auth.installation_id, Some(6789));
+        assert!(
+            auth.app_private_key
+                .as_deref()
+                .unwrap()
+                .starts_with("-----BEGIN")
+        );
+        assert!(auth.is_configured());
     }
 
     #[test]

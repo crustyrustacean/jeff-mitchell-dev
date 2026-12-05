@@ -32,7 +32,7 @@ impl Application {
     ) -> Result<Self, anyhow::Error> {
         let github: Arc<dyn BlogContentSource> = Arc::new(GithubService::new(
             None,
-            configuration.github.token.clone(),
+            configuration.github.auth(),
             configuration.github.owner.clone(),
             configuration.github.repo.clone(),
             configuration.github.branch.clone(),
