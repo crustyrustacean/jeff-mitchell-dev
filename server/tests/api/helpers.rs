@@ -5,7 +5,9 @@ use server::configuration::{Settings, get_configuration};
 use server::startup::Application;
 use server::telemetry::{get_subscriber, init_subscriber};
 use server::template::{TemplateRenderer, tera::TeraRenderer};
+use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -106,6 +108,34 @@ pub async fn spawn_app_rate_limited() -> TestApp {
     spawn_app_with(configuration, template_renderer).await
 }
 
+pub async fn spawn_app_with_content(source: Arc<dyn server::github::BlogContentSource>) -> TestApp {
+    let configuration = test_configuration_with_password();
+    let template_renderer: Arc<dyn TemplateRenderer> = Arc::new(
+        TeraRenderer::new(&configuration.application.templates_glob)
+            .expect("Failed to build the template renderer."),
+    );
+    spawn_app_with_content_and_renderer(configuration, template_renderer, source).await
+}
+
+/// In-memory `BlogContentSource` for tests: canned posts, optional failure.
+pub struct TestContentSource {
+    pub posts: Vec<server::github::PostEntry>,
+    pub fail: bool,
+}
+
+impl server::github::BlogContentSource for TestContentSource {
+    fn list_posts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<server::github::PostEntry>>> + Send + '_>>
+    {
+        if self.fail {
+            Box::pin(ready(Err(anyhow::anyhow!("content source exploded"))))
+        } else {
+            Box::pin(ready(Ok(self.posts.clone())))
+        }
+    }
+}
+
 impl TestApp {
     /// POSTs login credentials and stores the returned session cookie on
     /// the test client, authenticating subsequent requests.
@@ -162,9 +192,26 @@ async fn spawn_app_with(
     configuration: Settings,
     template_renderer: Arc<dyn TemplateRenderer>,
 ) -> TestApp {
+    // Default content source: an empty in-memory fake. Tests that exercise
+    // the posts table override it via `spawn_app_with_content`; GitHub is
+    // never contacted from tests.
+    let source: Arc<dyn server::github::BlogContentSource> = Arc::new(TestContentSource {
+        posts: Vec::new(),
+        fail: false,
+    });
+    spawn_app_with_content_and_renderer(configuration, template_renderer, source).await
+}
+
+async fn spawn_app_with_content_and_renderer(
+    configuration: Settings,
+    template_renderer: Arc<dyn TemplateRenderer>,
+    source: Arc<dyn server::github::BlogContentSource>,
+) -> TestApp {
     LazyLock::force(&TRACING);
 
-    let application = Application::build(configuration, template_renderer)
+    let github = actix_web::web::Data::new(source);
+
+    let application = Application::build_with(configuration, template_renderer, github)
         .await
         .expect("Failed to build application.");
     let application_port = application.port();

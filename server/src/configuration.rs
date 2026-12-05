@@ -7,6 +7,7 @@ use confik::{Configuration, EnvSource, FileSource};
 pub struct Settings {
     pub application: ApplicationSettings,
     pub auth: AuthSettings,
+    pub github: GithubSettings,
 }
 
 #[derive(Configuration, Clone, Debug)]
@@ -37,6 +38,21 @@ pub struct AuthSettings {
     /// Login burst allowance above the sustained rate, per client IP.
     #[confik(default = 5.0)]
     pub login_burst: f64,
+}
+
+#[derive(Configuration, Clone, Debug)]
+pub struct GithubSettings {
+    /// Repository owner, e.g. `crustyrustacean`.
+    pub owner: String,
+    /// Repository name, e.g. `jeff-mitchell-dev`.
+    pub repo: String,
+    /// Branch the panel reads and (in phase 2) writes.
+    #[confik(default = "trunk")]
+    pub branch: String,
+    /// Fine-grained PAT with `contents: read` on this repository.
+    /// Unauthenticated access works for public repos but is rate-limited.
+    #[confik(default)]
+    pub token: Option<String>,
 }
 
 pub fn get_configuration() -> Result<Settings, confik::Error> {
@@ -115,6 +131,10 @@ mod tests {
             password_hash = "test-hash"
             session_key = "dGVzdC1rZXktZGV2LW9ubHktZm9yLWNvbmZpZy10ZXN0cy0tLWFhYWFhYWFhYWFhYWFhYQ=="
             session_max_age_secs = 3600
+
+            [github]
+            owner = "example"
+            repo = "example-repo"
         "#;
         let local = r#"
             [application]
@@ -137,6 +157,11 @@ mod tests {
         assert!(settings.auth.cookie_secure);
         assert!((settings.auth.login_rate_per_sec - 0.1).abs() < f64::EPSILON);
         assert!((settings.auth.login_burst - 5.0).abs() < f64::EPSILON);
+        assert_eq!(settings.github.owner, "example");
+        assert_eq!(settings.github.repo, "example-repo");
+        // Branch default is trunk.
+        assert_eq!(settings.github.branch, "trunk");
+        assert_eq!(settings.github.token, None);
     }
 
     #[test]
