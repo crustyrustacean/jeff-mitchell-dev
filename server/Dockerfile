@@ -1,4 +1,8 @@
-FROM lukemathwalker/cargo-chef:latest-rust-1 AS chef
+# Pinned: the floating latest-rust-1 tag drifted to a newer Debian
+# (glibc 2.38) than the bookworm-slim runtime (2.36) on 2026-12-05,
+# producing binaries that fail at exec with GLIBC_2.38 not found.
+# Bump deliberately, keeping builder and runtime on the same Debian release.
+FROM lukemathwalker/cargo-chef:0.1.44-rust-1 AS chef
 WORKDIR /app
 
 FROM chef AS planner
