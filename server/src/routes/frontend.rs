@@ -5,10 +5,12 @@ use actix_web::{HttpResponse, web::Data};
 use serde::Serialize;
 // module declarations
 pub mod admin;
+pub mod errors;
 pub mod index;
 
 // re-exports
 pub use admin::*;
+pub use errors::{admin_error_handlers, content_source_error, not_found_admin, render_login_error};
 pub use index::*;
 
 #[derive(Serialize)]
