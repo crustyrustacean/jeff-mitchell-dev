@@ -1,4 +1,8 @@
 {% extends "base_admin.html" %}
+{% block title %}Log in | Control Panel{% endblock title %}
+{% block admin_nav %}
+<a href="https://jeff-mitchell.dev/">Home</a>
+{% endblock admin_nav %}
 {% block content %}
 <div class="login-page">
     <form method="post" action="/admin/login" class="login-form">

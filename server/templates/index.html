@@ -1,4 +1,6 @@
-{% extends "base.html" %}
+{% extends "base_admin.html" %}
+{% block title %}{{ title }} | Control Panel{% endblock title %}
 {% block content %}
-    <p>Welcome!</p>
+<p>{{ sub_header }}</p>
+<p>Welcome!</p>
 {% endblock content %}
