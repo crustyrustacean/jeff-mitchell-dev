@@ -1,8 +1,20 @@
 {% extends "base_admin.html" %}
 {% block title %}{{ title }} | Control Panel{% endblock title %}
+{% block footer_nav %}
+<a href="https://jeff-mitchell.dev/">Home</a>
+<a href="https://jeff-mitchell.dev/blog/">Blog</a>
+{% endblock footer_nav %}
 {% block content %}
 <div class="error-page">
     <h3>{{ status_code }}</h3>
+    <h4>{{ title }}</h4>
     <p>{{ message }}</p>
+    {% if detail %}<p class="error-detail">{{ detail }}</p>{% endif %}
+    <div class="error-actions">
+        {% if action_href and action_label %}
+        <a class="error-action" href="{{ action_href }}">{{ action_label }}</a>
+        {% endif %}
+        <a class="error-action error-action-secondary" href="/admin">Control panel</a>
+    </div>
 </div>
 {% endblock content %}

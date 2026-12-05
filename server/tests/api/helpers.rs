@@ -65,6 +65,19 @@ impl TestApp {
             .await
             .expect("Failed to execute request.")
     }
+
+    /// `GET` with an explicit `Accept` header. The admin error handler only
+    /// rewrites HTML-navigation requests, so tests for it must ask for HTML
+    /// the way a browser does (reqwest's default sends no `Accept`... which
+    /// the handler also treats as "anything", i.e. HTML).
+    pub async fn get_with_accept(&self, path: &str, accept: &str) -> reqwest::Response {
+        self.api_client
+            .get(format!("{}{path}", self.address))
+            .header(reqwest::header::ACCEPT, accept)
+            .send()
+            .await
+            .expect("Failed to execute request.")
+    }
 }
 
 pub async fn spawn_app() -> TestApp {

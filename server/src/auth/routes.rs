@@ -4,7 +4,9 @@ use crate::auth::limiter::LoginRateLimiter;
 use crate::auth::middleware::{clear_admin_session, set_admin_session};
 use crate::auth::session::{Credentials, PasswordVerifier};
 use crate::auth::{AuthError, client_ip};
+use crate::routes::frontend::errors::render_login_error;
 use crate::template::TemplateRenderer;
+use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web, web::Data};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +42,7 @@ pub async fn post_login(
     credentials: Credentials,
     limiter: web::Data<LoginRateLimiter>,
     verifier: Data<dyn PasswordVerifier>,
+    templates: Data<dyn TemplateRenderer>,
 ) -> Result<HttpResponse, actix_web::Error> {
     let Some(ip) = client_ip(&req) else {
         return Err(
@@ -51,13 +54,23 @@ pub async fn post_login(
     if !decision.allowed {
         let retry_after = decision.retry_after_seconds.unwrap_or(1.0).ceil() as u64;
         tracing::warn!(%ip, retry_after, "login rate limit exceeded");
-        return Ok(HttpResponse::TooManyRequests()
-            .insert_header(("Retry-After", retry_after.to_string()))
-            .body("Too many login attempts. Try again later."));
+        return render_login_error(
+            &templates,
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many login attempts. Try again in {retry_after} seconds."),
+            "warning",
+            Some(retry_after),
+        );
     }
 
     if !credentials.is_valid() {
-        return Ok(HttpResponse::BadRequest().body("Missing password."));
+        return render_login_error(
+            &templates,
+            StatusCode::BAD_REQUEST,
+            "Enter a password.",
+            "error",
+            None,
+        );
     }
 
     let verified = web::block(move || verifier.verify(&credentials.password)).await?;
@@ -75,7 +88,13 @@ pub async fn post_login(
         }
         Ok(false) => {
             tracing::warn!(%ip, "admin login failed: wrong password");
-            Ok(HttpResponse::Unauthorized().body("Invalid credentials."))
+            render_login_error(
+                &templates,
+                StatusCode::UNAUTHORIZED,
+                "Invalid credentials.",
+                "error",
+                None,
+            )
         }
         Err(e) => Err(e.into()),
     }

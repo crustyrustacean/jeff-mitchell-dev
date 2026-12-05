@@ -1,6 +1,7 @@
 // src/routes/frontend/admin.rs
 
 use crate::github::{BlogContentSource, PostEntry, PostSummary};
+use crate::routes::frontend::errors::content_source_error;
 use crate::template::TemplateRenderer;
 use actix_web::{HttpResponse, web::Data};
 use serde::Serialize;
@@ -68,10 +69,13 @@ pub async fn get_admin_page(
     templates: Data<dyn TemplateRenderer>,
     content: Data<Arc<dyn BlogContentSource>>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    let entries = content.list_posts().await.map_err(|e| {
-        tracing::error!(error = ?e, "failed to list posts");
-        actix_web::error::ErrorInternalServerError("Could not load posts from GitHub.")
-    })?;
+    let entries = match content.list_posts().await {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::error!(error = ?e, "failed to list posts");
+            return content_source_error(&templates);
+        }
+    };
 
     let mut rows: Vec<PostRow> = entries.iter().map(PostRow::from).collect();
     rows.sort_by(|a, b| b.date.cmp(&a.date));
@@ -95,10 +99,13 @@ pub async fn get_posts_fragment(
     templates: Data<dyn TemplateRenderer>,
     content: Data<Arc<dyn BlogContentSource>>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    let entries = content.list_posts().await.map_err(|e| {
-        tracing::error!(error = ?e, "failed to list posts for fragment");
-        actix_web::error::ErrorInternalServerError("Could not load posts from GitHub.")
-    })?;
+    let entries = match content.list_posts().await {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::error!(error = ?e, "failed to list posts for fragment");
+            return content_source_error(&templates);
+        }
+    };
 
     let mut rows: Vec<PostRow> = entries.iter().map(PostRow::from).collect();
     rows.sort_by(|a, b| b.date.cmp(&a.date));

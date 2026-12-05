@@ -103,6 +103,10 @@ async fn run(
     let server = HttpServer::new(move || {
         App::new()
             .wrap(TracingLogger::default())
+            // Errors on /admin routes render the themed error page instead
+            // of actix's bare default. Status-based, so it also covers
+            // errors actix generates itself (404s, internal errors).
+            .wrap(frontend::admin_error_handlers())
             .wrap(
                 SessionMiddleware::builder(CookieSessionStore::default(), key.clone())
                     .cookie_name("jmd_admin_session".to_owned())
@@ -131,7 +135,14 @@ async fn run(
                                 "/fragments/posts",
                                 web::get().to(frontend::get_posts_fragment),
                             )
-                            .route("/logout", web::post().to(post_logout)),
+                            .route("/logout", web::post().to(post_logout))
+                            // Unknown /admin/... paths: resolve *inside*
+                            // the guarded scope so anonymous visitors are
+                            // redirected to login (consistent with the
+                            // rest of the panel) and a logged-in admin
+                            // gets the themed 404. Without this the app-
+                            // level default answers before the guard runs.
+                            .default_service(web::to(frontend::not_found_admin)),
                     ),
             )
             .service(

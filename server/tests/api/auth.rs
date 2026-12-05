@@ -96,6 +96,26 @@ async fn login_with_the_wrong_password_is_rejected_without_a_cookie() {
         "a failed login must not mint a session cookie"
     );
 
+    // The failure renders the themed login page with an inline alert, not
+    // a bare text body: the form stays on screen so the user just retypes.
+    let body = response.text().await.unwrap();
+    assert!(
+        body.contains("Invalid credentials."),
+        "the error text must appear in the response"
+    );
+    assert!(
+        body.contains("admin-alert-error"),
+        "the error must render inside the themed alert"
+    );
+    assert!(
+        body.contains("class=\"login-form\""),
+        "the login form must be re-rendered so the user can retry"
+    );
+    assert!(
+        body.contains("<footer") && body.contains("Back to site"),
+        "the response must carry the site chrome, not a bare page"
+    );
+
     // And the panel stays closed.
     let panel = app.get("/admin").await;
     assert_eq!(reqwest::StatusCode::FOUND, panel.status());
@@ -153,5 +173,25 @@ async fn login_rate_limit_returns_429_with_retry_after() {
     assert!(
         seconds >= 1,
         "Retry-After should be a positive integer, got {retry_after:?}"
+    );
+
+    // Throttling renders the themed login page with a warning alert that
+    // tells the user how long to wait — never a bare 429.
+    let body = second.text().await.unwrap();
+    assert!(
+        body.contains("Too many login attempts"),
+        "the throttle message must explain what happened"
+    );
+    assert!(
+        body.contains(&format!("Try again in {seconds} seconds")),
+        "the alert should carry the Retry-After value ({seconds})"
+    );
+    assert!(
+        body.contains("admin-alert-warning"),
+        "throttling is a warning, not an error — distinct styling"
+    );
+    assert!(
+        body.contains("class=\"login-form\""),
+        "the login form must still be present"
     );
 }
