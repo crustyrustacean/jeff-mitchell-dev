@@ -67,8 +67,8 @@ async fn panel_renders_the_posts_table_for_a_logged_in_admin() {
     assert_eq!(reqwest::StatusCode::OK, page.status());
     let shell = page.text().await.unwrap();
     assert!(
-        shell.contains("data-on-load=\"get /admin/fragments/posts\""),
-        "panel shell must wire the Datastar fragment loader"
+        shell.contains("data-on:load=\"@get('/admin/fragments/posts')\""),
+        "panel shell must wire the Datastar fragment loader (data-on:load + @get)"
     );
 
     let fragment = app.get("/admin/fragments/posts").await;
