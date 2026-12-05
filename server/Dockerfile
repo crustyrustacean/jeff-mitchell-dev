@@ -1,19 +1,27 @@
-# Pinned: the floating latest-rust-1 tag drifted to a newer Debian
-# (glibc 2.38) than the bookworm-slim runtime (2.36) on 2026-12-05,
-# producing binaries that fail at exec with GLIBC_2.38 not found.
-# Bump deliberately, keeping builder and runtime on the same Debian release.
-FROM lukemathwalker/cargo-chef:0.1.44-rust-1 AS chef
+# Builder and runtime are deliberately on the same Debian release
+# (bookworm): Debian stable freezes its glibc ABI, so a binary built
+# here can never fail to exec on the runtime stage. This file used to
+# pull lukemathwalker/cargo-chef:latest-rust-1; on 2026-12-05 that
+# floating tag drifted to a newer Debian (glibc 2.38) and release v17
+# crashed at start with GLIBC_2.38 not found, while the frozen
+# 0.1.44-rust-1 tag turned out too old to parse edition fields at all.
+# The manifest-stub pattern below gives the same dependency-layer
+# caching cargo-chef provided, with no third-party image in the chain.
+FROM rust:1-bookworm AS builder
 WORKDIR /app
 
-FROM chef AS planner
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
+# Cache the dependency build: compile against stub sources first so the
+# expensive layer only rebuilds when Cargo.toml / Cargo.lock change.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && \
+    echo "pub fn stub() {}" > src/lib.rs && \
+    echo "fn main() {}" > src/main.rs && \
+    cargo build --release --bin server && \
+    rm -rf src
 
-FROM chef AS builder
-COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+# Build the real crate on top of the cached dependency artifacts.
 COPY . .
-RUN cargo build --release --bin server
+RUN touch src/lib.rs src/main.rs && cargo build --release --bin server
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
