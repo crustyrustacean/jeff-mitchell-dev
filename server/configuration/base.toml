@@ -16,5 +16,8 @@ session_max_age_secs = 86400
 owner = "crustyrustacean"
 repo = "jeff-mitchell-dev"
 branch = "trunk"
-# token: set via fly secret APP_GITHUB__TOKEN in production; unset here
-# means unauthenticated API access (fine for a public repo, rate-limited).
+# Production authenticates as a GitHub App (never-expiring, 5,000 req/h):
+#   APP_GITHUB__APP_ID, APP_GITHUB__APP_PRIVATE_KEY (PEM),
+#   APP_GITHUB__INSTALLATION_ID
+# A PAT via APP_GITHUB__TOKEN works for local dev. Both unset means
+# unauthenticated access: fine for a public repo, 60 req/h per IP.
