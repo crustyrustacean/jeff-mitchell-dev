@@ -6,6 +6,7 @@ use crate::auth::middleware::RequireAdmin;
 use crate::auth::routes::{get_login_page, post_login, post_logout};
 use crate::auth::session::{Argon2Verifier, PasswordVerifier};
 use crate::configuration::Settings;
+use crate::github::{BlogContentSource, GithubService};
 use crate::routes::{api, frontend};
 use crate::template::TemplateRenderer;
 use actix_files::Files;
@@ -29,13 +30,30 @@ impl Application {
         configuration: Settings,
         template_renderer: Arc<dyn TemplateRenderer>,
     ) -> Result<Self, anyhow::Error> {
+        let github: Arc<dyn BlogContentSource> = Arc::new(GithubService::new(
+            None,
+            configuration.github.token.clone(),
+            configuration.github.owner.clone(),
+            configuration.github.repo.clone(),
+            configuration.github.branch.clone(),
+        )?);
+        Self::build_with(configuration, template_renderer, Data::new(github)).await
+    }
+
+    /// Dependency-injected variant used by the test harness to supply a
+    /// canned `BlogContentSource`.
+    pub async fn build_with(
+        configuration: Settings,
+        template_renderer: Arc<dyn TemplateRenderer>,
+        github: Data<Arc<dyn BlogContentSource>>,
+    ) -> Result<Self, anyhow::Error> {
         let address = format!(
             "{}:{}",
             configuration.application.host, configuration.application.port
         );
         let listener = TcpListener::bind(address)?;
         let port = listener.local_addr()?.port();
-        let server = run(listener, template_renderer, configuration).await?;
+        let server = run(listener, template_renderer, configuration, github).await?;
         Ok(Self { port, server })
     }
 
@@ -67,6 +85,7 @@ async fn run(
     listener: TcpListener,
     template_renderer: Arc<dyn TemplateRenderer>,
     configuration: Settings,
+    github: Data<Arc<dyn BlogContentSource>>,
 ) -> Result<Server, anyhow::Error> {
     let template_renderer = Data::from(template_renderer);
 
@@ -108,6 +127,10 @@ async fn run(
                         web::scope("")
                             .wrap(RequireAdmin)
                             .route("", web::get().to(frontend::get_admin_page))
+                            .route(
+                                "/fragments/posts",
+                                web::get().to(frontend::get_posts_fragment),
+                            )
                             .route("/logout", web::post().to(post_logout)),
                     ),
             )
@@ -120,6 +143,7 @@ async fn run(
             .app_data(template_renderer.clone())
             .app_data(rate_limiter.clone())
             .app_data(Data::from(verifier.clone()))
+            .app_data(github.clone())
     })
     .listen(listener)?
     .run();

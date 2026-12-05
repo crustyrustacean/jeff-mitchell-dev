@@ -6,10 +6,16 @@
 {% endblock footer_nav %}
 {% block content %}
 <div class="admin-page">
-    <h3>Posts</h3>
-    <p>Post management arrives with the next increment — this page proves the authenticated shell.</p>
-    <form method="post" action="/admin/logout" class="logout-form">
-        <button type="submit">Log out</button>
-    </form>
+    <div class="admin-header-row">
+        <h3>Posts</h3>
+        <form method="post" action="/admin/logout" class="logout-form">
+            <button type="submit">Log out</button>
+        </form>
+    </div>
+    <div id="posts-table"
+         data-on-load="get /admin/fragments/posts"
+         data-indicator="loadingPosts">
+        <div class="admin-loading" data-show="$loadingPosts">Loading posts…</div>
+    </div>
 </div>
 {% endblock content %}
