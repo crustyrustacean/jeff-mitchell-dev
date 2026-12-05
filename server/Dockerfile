@@ -12,16 +12,17 @@ WORKDIR /app
 
 # Cache the dependency build: compile against stub sources first so the
 # expensive layer only rebuilds when Cargo.toml / Cargo.lock change.
+# The binary target lives at src/bin/main.rs (declared in Cargo.toml).
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src && \
+RUN mkdir -p src/bin && \
     echo "pub fn stub() {}" > src/lib.rs && \
-    echo "fn main() {}" > src/main.rs && \
+    echo "fn main() {}" > src/bin/main.rs && \
     cargo build --release --bin server && \
     rm -rf src
 
 # Build the real crate on top of the cached dependency artifacts.
 COPY . .
-RUN touch src/lib.rs src/main.rs && cargo build --release --bin server
+RUN touch src/lib.rs src/bin/main.rs && cargo build --release --bin server
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
