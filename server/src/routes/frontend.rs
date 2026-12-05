@@ -4,9 +4,11 @@ use crate::template::TemplateRenderer;
 use actix_web::{HttpResponse, web::Data};
 use serde::Serialize;
 // module declarations
+pub mod admin;
 pub mod index;
 
 // re-exports
+pub use admin::*;
 pub use index::*;
 
 #[derive(Serialize)]

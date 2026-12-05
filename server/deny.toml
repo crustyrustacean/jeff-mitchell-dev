@@ -2,7 +2,15 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    # cookie nonce reuse after fork() (RUSTSEC-2026-0594): only applications
+    # that fork processes and then set private cookies in the forked threads
+    # are affected. This server runs as a single non-forking tokio process
+    # (actix-web uses threads), so the vulnerable path is unreachable.
+    # Patched cookie is >= 0.18.3; actix-session 0.12 pins cookie 0.16 —
+    # revisit when actix-session upgrades its cookie dependency.
+    "RUSTSEC-2026-0594",
+]
 
 [licenses]
 allow = [
