@@ -1,0 +1,445 @@
+// src/routes/frontend/editor.rs
+//
+// The post editor: a plain server-rendered form. No client-side state to
+// desync, works without JavaScript, and the browser's own form submission
+// gives the natural error-and-retry path. Datastar stays on the list page.
+
+use crate::github::edit::{self, PostEdit};
+use crate::github::{BlogContentSource, ContentError, SavePostRequest};
+use crate::routes::frontend::errors::{ContentSourceError, render_error_page};
+use crate::template::TemplateRenderer;
+use actix_web::{HttpResponse, web, web::Data};
+use serde::Deserialize;
+use std::sync::Arc;
+
+/// The editor form. The browser sends fields, never raw frontmatter: the
+/// server owns how they become file bytes, so a client cannot smuggle a
+/// malformed `+++` block or drop `aliases`.
+#[derive(Deserialize, Debug, Clone)]
+pub struct EditorForm {
+    pub title: String,
+    pub date: String,
+    pub description: String,
+    pub categories: String,
+    pub tags: String,
+    /// HTML checkboxes are absent when unchecked, so this is an Option.
+    pub draft: Option<String>,
+    pub body: String,
+    /// The blob SHA the editor was opened with — the concurrency token.
+    pub sha: String,
+}
+
+/// Splits a comma-separated field into trimmed, non-empty parts, in order.
+fn split_list(field: &str) -> Vec<String> {
+    field
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FormProblem {
+    TitleEmpty,
+    DateInvalid,
+}
+
+impl FormProblem {
+    fn message(&self) -> &'static str {
+        match self {
+            FormProblem::TitleEmpty => "A title is required.",
+            FormProblem::DateInvalid => "The date must be a real calendar day written YYYY-MM-DD.",
+        }
+    }
+}
+
+impl EditorForm {
+    /// Validates and converts to a `PostEdit`. The body is normalised to the
+    /// file's own line-ending style later, by `apply_edit`'s caller.
+    pub fn into_edit(&self) -> Result<PostEdit, FormProblem> {
+        let title = self.title.trim();
+        if title.is_empty() {
+            return Err(FormProblem::TitleEmpty);
+        }
+        let date = self.date.trim();
+        if !edit::is_valid_date(date) {
+            return Err(FormProblem::DateInvalid);
+        }
+        Ok(PostEdit {
+            title: title.to_owned(),
+            date: date.to_owned(),
+            description: self.description.trim().to_owned(),
+            categories: split_list(&self.categories),
+            tags: split_list(&self.tags),
+            draft: self.draft.as_deref().is_some_and(|v| !v.is_empty()),
+            body: self.body.clone(),
+        })
+    }
+
+    /// The form with its lists re-joined for display, after a failed save.
+    fn categories_display(&self) -> String {
+        split_list(&self.categories).join(", ")
+    }
+
+    fn tags_display(&self) -> String {
+        split_list(&self.tags).join(", ")
+    }
+}
+
+/// Everything `edit_post.html` needs.
+#[derive(serde::Serialize)]
+struct EditorContext<'a> {
+    title: String,
+    filename: &'a str,
+    sha: &'a str,
+    form: EditorView,
+    back_href: String,
+    save_action: String,
+    /// Present when the save was refused: the message, and whether it was
+    /// a conflict (which gets its own, more careful wording).
+    error: Option<String>,
+    conflict: bool,
+    /// Present on the create page.
+    is_new: bool,
+}
+
+#[derive(serde::Serialize)]
+struct EditorView {
+    title: String,
+    date: String,
+    description: String,
+    categories: String,
+    tags: String,
+    draft: bool,
+    body: String,
+}
+
+impl EditorView {
+    fn from_edit(edit: &PostEdit) -> Self {
+        Self {
+            title: edit.title.clone(),
+            date: edit.date.clone(),
+            description: edit.description.clone(),
+            categories: edit.categories.join(", "),
+            tags: edit.tags.join(", "),
+            draft: edit.draft,
+            body: edit.body.clone(),
+        }
+    }
+
+    fn from_form(form: &EditorForm) -> Self {
+        Self {
+            title: form.title.clone(),
+            date: form.date.clone(),
+            description: form.description.clone(),
+            categories: form.categories_display(),
+            tags: form.tags_display(),
+            draft: form.draft.as_deref().is_some_and(|v| !v.is_empty()),
+            body: form.body.clone(),
+        }
+    }
+}
+
+fn page_title(filename: &str) -> String {
+    format!("Edit {filename} | Control Panel")
+}
+
+/// `GET /admin/posts/{filename}/edit` — the editor, pre-filled.
+pub async fn get_edit_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+
+    // The body shown is everything after the frontmatter, without the
+    // separator blank line — the editor re-adds it on save.
+    let Some(split) = edit::split_post(&entry.raw_markdown) else {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Cannot edit this post",
+            format!(
+                "{filename} has no well-formed `+++` frontmatter block. The panel \
+                 only edits posts surgically and will not rewrite a file it \
+                 cannot parse; edit it by hand instead."
+            ),
+        );
+    };
+    let mut form = edit::read_edit(&split.frontmatter);
+    form.body = split
+        .body
+        .trim_start_matches('\n')
+        .trim_start_matches('\r')
+        .to_owned();
+
+    let context = EditorContext {
+        title: page_title(&filename),
+        filename: &filename,
+        sha: &entry.sha,
+        form: EditorView::from_edit(&form),
+        back_href: "/admin".to_owned(),
+        save_action: format!("/admin/posts/{}", url_escape(&filename)),
+        error: None,
+        conflict: false,
+        is_new: false,
+    };
+    let html = templates.render("edit_post.html", &serde_json::to_value(&context)?)?;
+    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+}
+
+/// `POST /admin/posts/{filename}` — validate, apply surgically, commit.
+pub async fn post_edit_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+    web::Form(form): web::Form<EditorForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let save_action = format!("/admin/posts/{}", url_escape(&filename));
+    let render_back = |error: String, conflict: bool| -> Result<String, actix_web::Error> {
+        let context = EditorContext {
+            title: page_title(&filename),
+            filename: &filename,
+            sha: &form.sha,
+            form: EditorView::from_form(&form),
+            back_href: "/admin".to_owned(),
+            save_action: save_action.clone(),
+            error: Some(error),
+            conflict,
+            is_new: false,
+        };
+        let context = serde_json::to_value(&context)?;
+        Ok(templates.render("edit_post.html", &context)?)
+    };
+
+    // 1. Validate before touching the content source.
+    let new_edit = match form.into_edit() {
+        Ok(edit) => edit,
+        Err(problem) => {
+            let html = render_back(problem.message().to_owned(), false)?;
+            return Ok(HttpResponse::UnprocessableEntity()
+                .content_type("text/html")
+                .body(html));
+        }
+    };
+
+    // 2. Load the server's copy and check the concurrency token. The client
+    //    never sends file bytes, so this is the only content that is edited.
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+    if entry.sha != form.sha {
+        let html = render_back(
+            format!(
+                "This post changed on GitHub since you opened it (it is now at \
+                 {}). Your edits were not saved. Review the current version below \
+                 and re-apply your changes, or go back and reload the editor.",
+                short_sha(&entry.sha)
+            ),
+            true,
+        )?;
+        return Ok(HttpResponse::Conflict()
+            .content_type("text/html")
+            .body(html));
+    }
+
+    // 3. Apply the edit to the server's copy and commit.
+    let Some(raw) = edit::apply_edit(&entry.raw_markdown, &new_edit) else {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Cannot edit this post",
+            format!("{filename} has no well-formed `+++` frontmatter block."),
+        );
+    };
+    let result = content
+        .save_post(SavePostRequest {
+            filename: filename.clone(),
+            content: raw,
+            sha: form.sha.clone(),
+            commit_message: commit_message_for(&new_edit),
+        })
+        .await;
+
+    match result {
+        Ok(_) => Ok(HttpResponse::SeeOther()
+            .insert_header((
+                "Location",
+                format!("/admin?saved={}", url_escape(&filename)),
+            ))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            let conflict = matches!(
+                e.downcast_ref::<ContentError>(),
+                Some(ContentError::Conflict(_))
+            );
+            let html = render_back(conflict_message(&filename), conflict)?;
+            let status = if conflict {
+                actix_web::http::StatusCode::CONFLICT
+            } else {
+                actix_web::http::StatusCode::BAD_REQUEST
+            };
+            Ok(HttpResponse::build(status)
+                .content_type("text/html")
+                .body(html))
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to save post");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+fn conflict_message(filename: &str) -> String {
+    format!(
+        "GitHub refused the save because {filename} changed after this editor \
+         was opened. Your edits were not saved. Reload the editor to see the \
+         current version, then re-apply your changes."
+    )
+}
+
+fn short_sha(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+/// The commit message: names what changed, so `git log` reads usefully.
+fn commit_message_for(edit: &PostEdit) -> String {
+    format!("Edit post: {}", edit.title)
+}
+
+/// Percent-encodes a filename for use in a URL path or query value.
+pub(crate) fn url_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Maps a content error to its themed page: a missing post is a 404, a
+/// read-only source says so, anything else is the posts-unavailable page.
+fn content_error_page(
+    templates: &Data<dyn TemplateRenderer>,
+    filename: &str,
+    error: anyhow::Error,
+) -> Result<HttpResponse, actix_web::Error> {
+    match error.downcast_ref::<ContentError>() {
+        Some(ContentError::NotFound(_)) => render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("There is no post named {filename}."),
+        ),
+        Some(ContentError::ReadOnly) => render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::FORBIDDEN,
+            "Editing is not available",
+            "The content source is read-only, so posts cannot be saved from here.",
+        ),
+        _ => {
+            tracing::error!(error = ?error, %filename, "failed to load post");
+            Err(
+                crate::routes::frontend::errors::ContentSourceError::from_templates(templates)
+                    .into(),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(sha: &str) -> EditorForm {
+        EditorForm {
+            title: "A Title".into(),
+            date: "2026-12-07".into(),
+            description: "Desc".into(),
+            categories: "Rust, Web".into(),
+            tags: "a, b ,,".into(),
+            draft: Some("on".into()),
+            body: "Body.\n".into(),
+            sha: sha.into(),
+        }
+    }
+
+    #[test]
+    fn a_valid_form_becomes_an_edit() {
+        let edit = form("abc").into_edit().unwrap();
+        assert_eq!(edit.title, "A Title");
+        assert_eq!(edit.date, "2026-12-07");
+        assert_eq!(edit.categories, vec!["Rust", "Web"]);
+        assert_eq!(edit.tags, vec!["a", "b"], "empty parts dropped");
+        assert!(edit.draft);
+    }
+
+    #[test]
+    fn an_unchecked_draft_box_means_not_draft() {
+        let edit = EditorForm {
+            draft: None,
+            ..form("abc")
+        }
+        .into_edit()
+        .unwrap();
+        assert!(!edit.draft);
+    }
+
+    #[test]
+    fn an_empty_title_is_refused() {
+        let bad = EditorForm {
+            title: "   ".into(),
+            ..form("abc")
+        };
+        assert_eq!(bad.into_edit(), Err(FormProblem::TitleEmpty));
+    }
+
+    #[test]
+    fn an_impossible_date_is_refused() {
+        let bad = EditorForm {
+            date: "2026-02-30".into(),
+            ..form("abc")
+        };
+        assert_eq!(bad.into_edit(), Err(FormProblem::DateInvalid));
+    }
+
+    #[test]
+    fn filenames_are_percent_encoded_for_urls() {
+        assert_eq!(url_escape("2026-01-01-hello.md"), "2026-01-01-hello.md");
+        assert_eq!(url_escape("a b.md"), "a%20b.md");
+        assert_eq!(url_escape("x?y&z"), "x%3Fy%26z");
+    }
+
+    #[test]
+    fn commit_messages_name_the_post() {
+        let edit = form("abc").into_edit().unwrap();
+        assert_eq!(commit_message_for(&edit), "Edit post: A Title");
+    }
+}

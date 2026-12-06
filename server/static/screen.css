@@ -616,4 +616,101 @@
         border-color: #46a758;
         color: #46a758;
     }
+    /* Post editor */
+    .editor-page {
+        max-inline-size: 52rem;
+    }
+
+    .editor-back,
+    .editor-cancel {
+        font-size: 0.9rem;
+    }
+
+    .editor-filename {
+        margin-block: 0 1.25rem;
+        font-size: 0.85rem;
+        color: var(--color-text-light);
+
+        & code {
+            font-size: 0.85rem;
+        }
+    }
+
+    .editor-form {
+        display: grid;
+        gap: 1.1rem;
+    }
+
+    .editor-field {
+        display: grid;
+        gap: 0.35rem;
+
+        & input:not([type="checkbox"]),
+        & textarea {
+            inline-size: 100%;
+            box-sizing: border-box;
+        }
+
+        & label {
+            font-family: var(--font-heading);
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: var(--color-text-light);
+        }
+    }
+
+    .editor-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 1rem;
+    }
+
+    .editor-hint {
+        font-weight: 400;
+        font-size: 0.8rem;
+        color: var(--color-text-light);
+        opacity: 0.8;
+    }
+
+    .editor-check {
+        align-self: end;
+        padding-block-end: 0.6rem;
+
+        & label {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            cursor: pointer;
+        }
+
+        & input {
+            inline-size: auto;
+        }
+    }
+
+    .editor-body {
+        font-family: var(--font-mono);
+        font-size: 0.88rem;
+        line-height: 1.55;
+        tab-size: 4;
+    }
+
+    .editor-actions {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        margin-block-start: 0.25rem;
+    }
+
+    .editor-note {
+        font-size: 0.8rem;
+        color: var(--color-text-light);
+        margin: 0;
+    }
+
+    @media (max-width: 640px) {
+        .editor-row {
+            grid-template-columns: 1fr;
+        }
+    }
 }

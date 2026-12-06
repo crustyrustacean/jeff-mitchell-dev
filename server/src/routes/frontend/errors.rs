@@ -47,6 +47,25 @@ pub fn render_error(
         .body(html))
 }
 
+/// The themed error page with just a heading and a message, and a "back"
+/// action to the control panel.
+pub fn render_error_page(
+    templates: &dyn TemplateRenderer,
+    status: StatusCode,
+    title: &'static str,
+    message: impl Into<String>,
+) -> Result<HttpResponse, actix_web::Error> {
+    render_error_with(
+        templates,
+        status,
+        title,
+        message,
+        None,
+        Some("Back to posts"),
+        Some("/admin".to_owned()),
+    )
+}
+
 /// Renders the themed admin error page with a detail line and an action.
 #[allow(clippy::too_many_arguments)]
 pub fn render_error_with(
