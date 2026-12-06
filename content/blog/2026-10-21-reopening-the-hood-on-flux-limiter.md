@@ -1,6 +1,6 @@
 +++
 title = "Re-opening the Hood on flux-limiter: First Principles, Readable Rust, and a Benchmark Reality Check"
-date = 2026-10-17
+date = 2026-10-21
 description = "A year after publishing my GCRA rate limiter, a stranger's benchmark crate revealed it was the slowest column in their comparison table. This is the audit, the first criterion numbers of the crate's life, and what running before walking actually cost."
 categories = ["Projects"]
 tags = ["rust", "flux-limiter", "gcra", "benchmarking", "criterion", "ai-assisted"]
