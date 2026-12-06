@@ -60,6 +60,105 @@ pub trait BlogContentSource: Send + Sync {
     fn list_posts(
         &self,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<PostEntry>>> + Send + '_>>;
+
+    /// One post, by filename. `NotFound` when no such post exists.
+    fn get_post(
+        &self,
+        filename: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<PostEntry>> + Send + '_>> {
+        let filename = filename.to_owned();
+        Box::pin(async move {
+            self.list_posts()
+                .await?
+                .into_iter()
+                .find(|e| e.summary.filename == filename)
+                .ok_or_else(|| ContentError::NotFound(filename.clone()).into())
+        })
+    }
+
+    /// Creates a new post. Fails with `AlreadyExists` if the filename is
+    /// taken. Returns the new blob SHA.
+    fn create_post(
+        &self,
+        _request: CreatePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        Box::pin(async move { Err(ContentError::ReadOnly.into()) })
+    }
+
+    /// Writes an existing post's full content. `sha` must be the blob SHA
+    /// the editor loaded; the source refuses with `Conflict` when the file
+    /// has changed since. Returns the new blob SHA.
+    fn save_post(
+        &self,
+        _request: SavePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        Box::pin(async move { Err(ContentError::ReadOnly.into()) })
+    }
+
+    /// Deletes a post, subject to the same `sha` check as [`Self::save_post`].
+    fn delete_post(
+        &self,
+        filename: &str,
+        sha: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        let _ = (filename, sha);
+        Box::pin(async move { Err(ContentError::ReadOnly.into()) })
+    }
+}
+
+/// A request to create a post.
+#[derive(Debug, Clone)]
+pub struct CreatePostRequest {
+    pub filename: String,
+    pub content: String,
+    pub commit_message: String,
+}
+
+/// A request to overwrite an existing post.
+#[derive(Debug, Clone)]
+pub struct SavePostRequest {
+    pub filename: String,
+    pub content: String,
+    /// The blob SHA the edit was based on: the optimistic-concurrency token.
+    pub sha: String,
+    pub commit_message: String,
+}
+
+/// Why a write, or a single-post read, failed. The routes map each variant
+/// to a specific, themed response rather than a bare 500.
+#[derive(Debug, thiserror::Error)]
+pub enum ContentError {
+    #[error("no post named `{0}`")]
+    NotFound(String),
+    #[error("a post named `{0}` already exists")]
+    AlreadyExists(String),
+    #[error("`{0}` changed since it was loaded")]
+    Conflict(String),
+    #[error("this content source is read-only")]
+    ReadOnly,
+    #[error("the request was not acceptable: {0}")]
+    Invalid(String),
+}
+
+impl ContentError {
+    /// A GitHub error becomes the variant that describes it: a stale SHA is
+    /// a `Conflict`, a missing file `NotFound`, a name already taken
+    /// `AlreadyExists`. Anything else stays a plain error carrying the
+    /// status and GitHub's message.
+    fn from_github(filename: &str, error: octocrab::Error) -> anyhow::Error {
+        match &error {
+            octocrab::Error::GitHub { source, .. } => match source.status_code.as_u16() {
+                409 => ContentError::Conflict(filename.to_owned()).into(),
+                404 => ContentError::NotFound(filename.to_owned()).into(),
+                422 => ContentError::AlreadyExists(filename.to_owned()).into(),
+                status => anyhow::anyhow!(
+                    "GitHub refused the write to `{filename}` (HTTP {status}): {}",
+                    source.message
+                ),
+            },
+            other => anyhow::anyhow!("GitHub request for `{filename}` failed: {other}"),
+        }
+    }
 }
 
 /// How the server authenticates to GitHub, in descending order of
@@ -285,6 +384,55 @@ impl BlogContentSource for GithubService {
             Ok(entries)
         })
     }
+
+    fn create_post(
+        &self,
+        request: CreatePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        Box::pin(async move {
+            let path = Self::post_path(&request.filename);
+            self.commit_file(&path, &request.content, None, &request.commit_message)
+                .await
+        })
+    }
+
+    fn save_post(
+        &self,
+        request: SavePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        Box::pin(async move {
+            let path = Self::post_path(&request.filename);
+            self.commit_file(
+                &path,
+                &request.content,
+                Some(&request.sha),
+                &request.commit_message,
+            )
+            .await
+        })
+    }
+
+    fn delete_post(
+        &self,
+        filename: &str,
+        sha: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        let filename = filename.to_owned();
+        let sha = sha.to_owned();
+        Box::pin(async move {
+            let path = Self::post_path(&filename);
+            let result = self
+                .inner
+                .repos(&self.owner, &self.repo)
+                .delete_file(&path, format!("Delete post {filename}"), &sha)
+                .branch(&self.branch)
+                .send()
+                .await;
+            result.map_err(|e| Self::map_write_error(&path, e))?;
+            self.invalidate().await;
+            Ok(())
+        })
+    }
 }
 
 impl GithubService {
@@ -336,6 +484,49 @@ impl GithubService {
         Ok(entries)
     }
 
+    /// The path of a post in the repo.
+    fn post_path(filename: &str) -> String {
+        format!("content/blog/{filename}")
+    }
+
+    /// Commits `content` to `path` as one commit on the branch, creating
+    /// the file when `sha` is `None` and requiring it to be unchanged
+    /// otherwise. Returns the new blob SHA.
+    async fn commit_file(
+        &self,
+        path: &str,
+        content: &str,
+        sha: Option<&str>,
+        message: &str,
+    ) -> anyhow::Result<String> {
+        let repos = self.inner.repos(&self.owner, &self.repo);
+        let result = match sha {
+            Some(sha) => {
+                repos
+                    .update_file(path, message, content.as_bytes(), sha)
+                    .branch(&self.branch)
+                    .send()
+                    .await
+            }
+            None => {
+                repos
+                    .create_file(path, message, content.as_bytes())
+                    .branch(&self.branch)
+                    .send()
+                    .await
+            }
+        };
+        let update = result.map_err(|e| Self::map_write_error(path, e))?;
+        // The listing is now stale; the next view must refetch.
+        self.invalidate().await;
+        Ok(update.content.sha)
+    }
+
+    fn map_write_error(path: &str, error: octocrab::Error) -> anyhow::Error {
+        let filename = path.rsplit('/').next().unwrap_or(path);
+        ContentError::from_github(filename, error)
+    }
+
     /// Raw file content via the raw endpoint. Falls back to the Contents
     /// API (base64) if raw is unavailable for this ref.
     async fn fetch_raw(&self, path: &str) -> anyhow::Result<String> {
@@ -383,6 +574,8 @@ fn blog_blobs_from_tree<'a>(
                 // Directly under the directory: no further `/` after the prefix.
                 && !path[DIR.len()..].contains('/')
                 && path.ends_with(".md")
+                // `_index.md` is the section's own file, not a post.
+                && !path.ends_with("/_index.md")
         })
         .map(|(path, _, sha, size)| {
             (
@@ -461,9 +654,14 @@ mod tests {
             ("content/blog/image.png", "blob", "sha-p", Some(5000)),
             ("content/blog", "tree", "sha-t", None),
             ("content/about.md", "blob", "sha-x", Some(20)),
+            ("content/blog/_index.md", "blob", "sha-idx", Some(120)),
         ];
         let blobs = blog_blobs_from_tree(entries);
-        assert_eq!(blobs.len(), 2, "only the two direct .md files");
+        assert_eq!(
+            blobs.len(),
+            2,
+            "only the two direct .md files, never _index.md"
+        );
         assert_eq!(
             blobs[0],
             ("2026-01-01-a.md".to_owned(), "sha-a".to_owned(), 100)
