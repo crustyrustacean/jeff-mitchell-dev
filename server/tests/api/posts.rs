@@ -67,8 +67,8 @@ async fn panel_renders_the_posts_table_for_a_logged_in_admin() {
     assert_eq!(reqwest::StatusCode::OK, page.status());
     let shell = page.text().await.unwrap();
     assert!(
-        shell.contains("data-on:load=\"@get('/admin/fragments/posts')\""),
-        "panel shell must wire the Datastar fragment loader (data-on:load + @get)"
+        shell.contains("data-on-load=\"@get('/admin/fragments/posts')\""),
+        "panel shell must wire the Datastar fragment loader (data-on-load + @get)"
     );
 
     let fragment = app.get("/admin/fragments/posts").await;
@@ -155,6 +155,32 @@ async fn a_source_failure_is_a_500_with_a_message_not_a_panic() {
     assert_eq!(
         reqwest::StatusCode::INTERNAL_SERVER_ERROR,
         response.status()
+    );
+}
+
+#[tokio::test]
+async fn the_admin_shell_triggers_the_posts_fetch_with_the_on_load_attribute() {
+    let app = spawn_app_with_content(Arc::new(FakeSource {
+        posts: vec![],
+        fail: false,
+    }))
+    .await;
+    app.login(TEST_PASSWORD).await;
+
+    let response = app.get("/admin").await;
+    assert_eq!(reqwest::StatusCode::OK, response.status());
+    let body = response.text().await.unwrap();
+
+    // The vendored bundle (v1.0.0-beta.11) implements a dedicated `onLoad`
+    // plugin => `data-on-load`. The generic `data-on:<event>` attribute calls
+    // addEventListener(<event>) on the element, and a <div> never emits `load`.
+    assert!(
+        body.contains(r#"data-on-load="@get('/admin/fragments/posts')""#),
+        "the shell must trigger the fragment fetch via data-on-load"
+    );
+    assert!(
+        !body.contains("data-on:load"),
+        "data-on:load would attach a DOM `load` listener that never fires on a div"
     );
 }
 
