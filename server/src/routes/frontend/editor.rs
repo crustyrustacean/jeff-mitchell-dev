@@ -505,6 +505,101 @@ pub async fn post_new_post(
     }
 }
 
+/// `POST /admin/posts/{filename}/draft` — flip the draft flag in place.
+///
+/// The table's one-button form. Same guard as a save: the SHA the row was
+/// rendered with must still be current, so a toggle cannot clobber an edit
+/// made in between. Redirects back to the list on success.
+pub async fn post_toggle_draft(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+    web::Form(form): web::Form<DraftToggleForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+    if entry.sha != form.sha {
+        return toggle_conflict_page(&templates, &filename);
+    }
+    let Some(raw) = edit::toggle_draft(&entry.raw_markdown) else {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Cannot change this post",
+            format!("{filename} has no well-formed `+++` frontmatter block."),
+        );
+    };
+    let was_draft = entry.summary.draft;
+    let commit_message = if was_draft {
+        format!("Publish post: {}", entry.summary.title.clone().unwrap_or_default())
+    } else {
+        format!("Unpublish post: {}", entry.summary.title.clone().unwrap_or_default())
+    };
+    let result = content
+        .save_post(SavePostRequest {
+            filename: filename.clone(),
+            content: raw,
+            sha: form.sha.clone(),
+            commit_message,
+        })
+        .await;
+    match result {
+        Ok(_) => Ok(HttpResponse::SeeOther()
+            .insert_header((
+                "Location",
+                format!(
+                    "/admin?{}",
+                    if was_draft { "published=1" } else { "unpublished=1" }
+                ),
+            ))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            // The most likely cause is a 409 from GitHub: the post changed
+            // between the read and the write. Say so rather than redirect
+            // as if it had worked.
+            toggle_conflict_page(&templates, &filename)
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to toggle draft");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+/// The form the toggle button submits: just the concurrency token.
+#[derive(Deserialize, Debug, Clone)]
+pub struct DraftToggleForm {
+    pub sha: String,
+}
+
+/// A toggle whose row was out of date. There is no typed text to keep, so
+/// the page just explains and points back at the list, which is current.
+fn toggle_conflict_page(
+    templates: &Data<dyn TemplateRenderer>,
+    filename: &str,
+) -> Result<HttpResponse, actix_web::Error> {
+    render_error_page(
+        templates.as_ref(),
+        actix_web::http::StatusCode::CONFLICT,
+        "That row was out of date",
+        format!(
+            "{filename} changed since the list was loaded, so its status was \
+             not changed. Reload the posts list and try again."
+        ),
+    )
+}
+
 fn conflict_message(filename: &str) -> String {
     format!(
         "GitHub refused the save because {filename} changed after this editor \

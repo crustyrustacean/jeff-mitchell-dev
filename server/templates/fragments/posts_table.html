@@ -13,6 +13,7 @@
             <th>Tags</th>
             <th class="num">Size</th>
             <th>Status</th>
+            <th class="post-actions-head"><span class="visually-hidden">Actions</span></th>
         </tr>
     </thead>
     <tbody>
@@ -38,11 +39,19 @@
                 <span class="badge badge-published">published</span>
                 {%- endif -%}
             </td>
+            <td class="post-actions">
+                {%- if post.edit_href -%}
+                <form method="post" action="{{ post.toggle_href }}" class="toggle-form">
+                    <input type="hidden" name="sha" value="{{ post.sha }}">
+                    <button type="submit" class="toggle-button">{% if post.draft %}Publish{% else %}Unpublish{% endif %}</button>
+                </form>
+                {%- endif -%}
+            </td>
         </tr>
         {% endfor %}
         {% if posts | length == 0 %}
         <tr>
-            <td colspan="5" class="posts-empty">No posts found in content/blog/.</td>
+            <td colspan="6" class="posts-empty">No posts found in content/blog/.</td>
         </tr>
         {% endif %}
     </tbody>

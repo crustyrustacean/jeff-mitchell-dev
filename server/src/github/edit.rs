@@ -370,6 +370,20 @@ pub fn apply_edit(raw: &str, edit: &PostEdit) -> Option<String> {
     Some(result)
 }
 
+/// Flips a post's `draft` flag, touching nothing else. A post with no
+/// `draft` line is published, so the first toggle inserts `draft = true` at
+/// the canonical position; toggling back writes `draft = false` rather than
+/// removing the line, which is explicit and matches what the editor writes.
+///
+/// Returns `None` for a file without well-formed frontmatter.
+pub fn toggle_draft(raw: &str) -> Option<String> {
+    let split = split_post(raw)?;
+    let mut edit = read_edit(&split.frontmatter);
+    edit.draft = !edit.draft;
+    edit.body = split.body.to_owned();
+    apply_edit(raw, &edit)
+}
+
 /// Builds the file for a new post from its fields. LF line endings
 /// throughout, as befits a fresh file. Only fields with something to say get
 /// a line — the same rule `apply_edit` uses for inserting a missing key —
@@ -960,5 +974,93 @@ draft = true
             ..full_edit()
         };
         assert!(scaffold_post(&bad_date).is_none());
+    }
+
+    // --- toggling the draft flag -------------------------------------------
+
+    /// Lines removed and lines added between two files, for a toggle's
+    /// assertion. Compares as sets, so an inserted line does not make every
+    /// later line look changed.
+    fn diff_lines<'a>(before: &'a str, after: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+        let b: std::collections::BTreeSet<&str> = before.lines().collect();
+        let a: std::collections::BTreeSet<&str> = after.lines().collect();
+        (
+            b.difference(&a).copied().collect(),
+            a.difference(&b).copied().collect(),
+        )
+    }
+
+    #[test]
+    fn toggling_a_draft_line_off_changes_only_that_line() {
+        let out = toggle_draft(REAL).unwrap();
+        assert_eq!(
+            diff_lines(REAL, &out),
+            (vec!["draft = true"], vec!["draft = false"]),
+            "exactly one line, everything else byte-identical"
+        );
+    }
+
+    #[test]
+    fn toggling_a_published_post_on_changes_only_that_line() {
+        let raw = "+++\ntitle = \"Live\"\ndate = 2026-01-01\ndraft = false\naliases = [\"/x\"]\n+++\n\nBody.\n";
+        let out = toggle_draft(raw).unwrap();
+        assert_eq!(diff_lines(raw, &out), (vec!["draft = false"], vec!["draft = true"]));
+        assert!(out.contains("aliases = [\"/x\"]\n"), "unowned lines untouched");
+    }
+
+    #[test]
+    fn toggling_a_post_with_no_draft_line_gains_one_in_place() {
+        // Most real posts have no `draft` line at all: absent means
+        // published. Toggling must insert `draft = true` at the canonical
+        // position — after every recognised key, here the end of the
+        // block — and change nothing else.
+        let raw = "+++\ntitle = \"Advent\"\ndate = 2026-11-26\ndescription = \"Puzzles.\"\ncategories = [\"Code Challenges\"]\ntags = [\"a\"]\naliases = [\"/2026-11-26-advent\"]\n+++\n\nBody.\n";
+        let out = toggle_draft(raw).unwrap();
+        assert_eq!(
+            out,
+            "+++\ntitle = \"Advent\"\ndate = 2026-11-26\ndescription = \"Puzzles.\"\ncategories = [\"Code Challenges\"]\ntags = [\"a\"]\naliases = [\"/2026-11-26-advent\"]\ndraft = true\n+++\n\nBody.\n",
+            "one line inserted, before the closing fence"
+        );
+        // And back off again: the line becomes `false` rather than being
+        // removed, which is explicit and what the editor would write.
+        let back = toggle_draft(&out).unwrap();
+        assert!(
+            back.contains("aliases = [\"/2026-11-26-advent\"]\ndraft = false\n+++"),
+            "{back}"
+        );
+    }
+
+    #[test]
+    fn a_file_without_frontmatter_cannot_be_toggled() {
+        assert!(toggle_draft("Just words.\n").is_none());
+    }
+
+    #[test]
+    fn toggling_twice_is_the_identity() {
+        assert_eq!(toggle_draft(&toggle_draft(REAL).unwrap()).unwrap(), REAL);
+        let no_line = "+++\ntitle = \"T\"\ndate = 2026-01-01\n+++\n\nB.\n";
+        let twice = toggle_draft(&toggle_draft(no_line).unwrap()).unwrap();
+        // The round trip leaves the explicit `false` behind; that is the
+        // one asymmetry, and it is what the editor writes too.
+        assert!(twice.contains("draft = false\n"));
+        assert_eq!(
+            diff_lines(no_line, &twice),
+            (vec![], vec!["draft = false"]),
+            "the only new line is the explicit false"
+        );
+    }
+
+    #[test]
+    fn a_trailing_space_on_the_draft_line_survives_a_toggle_of_another_field() {
+        // (Documents that `apply_edit`, not `toggle_draft`, is the path
+        // that preserves such quirks; a toggle necessarily rewrites the
+        // line, which is the one byte-level change the user asked for.)
+        let raw = "+++\ntitle = \"T\"\ndate = 2026-01-01\ndraft = false \n+++\n\nB.\n";
+        let split = split_post(raw).unwrap();
+        let mut edit = read_edit(&split.frontmatter);
+        edit.body = split.body.to_owned();
+        edit.title = "Changed".into();
+        let out = apply_edit(raw, &edit).unwrap();
+        assert!(out.contains("draft = false \n"), "quirk kept when untouched");
     }
 }

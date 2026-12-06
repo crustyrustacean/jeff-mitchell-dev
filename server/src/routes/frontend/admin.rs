@@ -24,6 +24,10 @@ struct PostRow {
     /// Link to the editor, pre-encoded; empty when the file cannot be
     /// edited (no well-formed frontmatter), so the title renders as text.
     edit_href: String,
+    /// The toggle endpoint for this row, pre-encoded.
+    toggle_href: String,
+    /// The blob SHA, carried by the toggle form as its concurrency token.
+    sha: String,
     title: String,
     date: String,
     description: String,
@@ -35,7 +39,9 @@ struct PostRow {
 
 impl From<&PostEntry> for PostRow {
     fn from(entry: &PostEntry) -> Self {
-        Self::from_summary(&entry.summary)
+        let mut row = Self::from_summary(&entry.summary);
+        row.sha = entry.sha.clone();
+        row
     }
 }
 
@@ -53,6 +59,11 @@ impl PostRow {
             } else {
                 String::new()
             },
+            toggle_href: format!(
+                "/admin/posts/{}/draft",
+                crate::routes::frontend::editor::url_escape(&summary.filename)
+            ),
+            sha: String::new(),
             title: summary
                 .title
                 .clone()
