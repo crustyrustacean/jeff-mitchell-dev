@@ -188,6 +188,121 @@ const after = await evaluate(`({
 if (after.body !== "Body of PROBE TITLE 0." + String.fromCharCode(10)) fail(`body changed unexpectedly: ${JSON.stringify(after.body)}`);
 if (after.date !== "2026-12-05") fail(`date changed unexpectedly: ${after.date}`);
 console.log("read-back:           title persisted, body and date untouched");
+
+// --- create → publish → delete, the full lifecycle ---------------------------
+// The new post's title is unique per run so a stale fixture from an aborted
+// run can never collide with it.
+const STAMP = Date.now().toString(36);
+const NEW_TITLE = `PROBE CREATED ${STAMP}`;
+const NEW_FILENAME = `2026-12-25-probe-created-${STAMP}.md`;
+
+// Create: back to the list, then through its own "+ New post" link.
+await evaluate(`document.querySelector('a.editor-back').click()`);
+await waitFor("the list", `location.pathname === "/admin" && !!document.querySelector('a[href="/admin/posts/new"]')`, WAIT_MS);
+await evaluate(`document.querySelector('a[href="/admin/posts/new"]').click()`);
+await waitFor("the new-post page", `location.pathname === "/admin/posts/new" && !!document.querySelector("form.editor-form")`);
+const blank = await evaluate(`({
+  title: document.querySelector("#title").value,
+  draft: document.querySelector("#draft").checked,
+  date: document.querySelector("#date").value,
+  hasSha: !!document.querySelector("input[name=sha]"),
+  button: document.querySelector("form.editor-form button[type=submit]").textContent,
+})`);
+console.log(`new post page:       blank=${blank.title === ""} draft=${blank.draft} date=${blank.date} sha=${blank.hasSha} button="${blank.button}"`);
+if (blank.title !== "") fail("new post title is not blank");
+if (!blank.draft) fail("a new post does not default to draft");
+if (blank.hasSha) fail("the create form carries a SHA; there is nothing to be concurrent with");
+if (blank.button !== "Create draft") fail(`unexpected button label: ${blank.button}`);
+
+await evaluate(`(() => {
+  const set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };
+  set("#title", ${JSON.stringify(NEW_TITLE)});
+  set("#date", "2026-12-25");
+  set("#body", "Created by the browser check.\\n\\nSecond paragraph.\\n");
+  document.querySelector("form.editor-form button[type=submit]").click();
+  return true;
+})()`);
+await waitFor(
+  "the new post's editor after create",
+  `location.pathname.endsWith(${JSON.stringify(`/${NEW_FILENAME}/edit`)}) && location.search.includes("created=1")`,
+);
+console.log("create:              landed on the new post's editor, ?created=1");
+
+// Back to the list: the new post is there, flagged draft, newest first.
+await evaluate(`document.querySelector('a.editor-back').click()`);
+await waitFor("the list with the new post", `location.pathname === "/admin" && document.body.innerText.includes(${JSON.stringify(NEW_TITLE)})`, WAIT_MS);
+const newRow = await evaluate(`(() => {
+  const a = [...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes(${JSON.stringify(STAMP)}));
+  const tr = a.closest("tr");
+  return {
+    first: tr === document.querySelector("#posts-table tbody tr"),
+    badge: tr.querySelector(".post-status").textContent.trim(),
+    button: tr.querySelector(".toggle-button").textContent.trim(),
+    date: tr.querySelector(".post-date").textContent.trim(),
+    hasDelete: !!tr.querySelector('a[href*="/delete"], form[action*="/delete"]'),
+  };
+})()`);
+console.log(`new row:             first=${newRow.first} badge=${newRow.badge} button="${newRow.button}" date=${newRow.date} delete-in-row=${newRow.hasDelete}`);
+if (!newRow.first) fail("the new post is not newest-first on the list");
+if (newRow.badge !== "draft") fail(`new post should be a draft, got "${newRow.badge}"`);
+if (newRow.button !== "Publish") fail(`a draft row should offer Publish, got "${newRow.button}"`);
+if (newRow.hasDelete) fail("the table has a delete control; deleting must go through the confirm page");
+
+// Publish it with the row's one-click toggle.
+await evaluate(`[...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes(${JSON.stringify(STAMP)})).closest("tr").querySelector(".toggle-button").click()`);
+await waitFor("the list after publish", `location.pathname === "/admin" && location.search.includes("published=1")`);
+await waitFor("the published row", `(() => {
+  const a = [...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes(${JSON.stringify(STAMP)}));
+  return a && a.closest("tr").querySelector(".post-status").textContent.trim() === "published";
+})()`, WAIT_MS);
+const pubRow = await evaluate(`(() => {
+  const a = [...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes(${JSON.stringify(STAMP)}));
+  return a.closest("tr").querySelector(".toggle-button").textContent.trim();
+})()`);
+console.log(`publish:             badge=published, button now "${pubRow}"`);
+if (pubRow !== "Unpublish") fail(`a published row should offer Unpublish, got "${pubRow}"`);
+
+// The toggle must not have touched anything but the flag: open the editor
+// and read the body back.
+await evaluate(`[...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes(${JSON.stringify(STAMP)})).click()`);
+await waitFor("the created post's editor", `location.pathname.endsWith("/edit") && document.querySelector("#title")?.value === ${JSON.stringify(NEW_TITLE)}`);
+const afterToggle = await evaluate(`({
+  body: document.querySelector("#body").value,
+  draft: document.querySelector("#draft").checked,
+  hasDeleteLink: !!document.querySelector("a.editor-delete"),
+})`);
+if (afterToggle.body !== "Created by the browser check.\n\nSecond paragraph.\n") fail(`body changed by the toggle: ${JSON.stringify(afterToggle.body)}`);
+if (afterToggle.draft) fail("the editor still shows the post as draft after publishing");
+if (!afterToggle.hasDeleteLink) fail("the editor has no delete link");
+console.log("after publish:       body intact, editor shows published, delete link present");
+
+// Delete: through the confirm page, which names what it will remove.
+await evaluate(`document.querySelector("a.editor-delete").click()`);
+await waitFor("the delete confirm page", `location.pathname.endsWith("/delete") && !!document.querySelector("form.confirm-form")`);
+const confirm = await evaluate(`({
+  names: document.body.innerText.includes(${JSON.stringify(NEW_TITLE)}),
+  file: document.body.innerText.includes(${JSON.stringify(NEW_FILENAME)}),
+  irreversible: document.body.innerText.includes("cannot be undone"),
+  button: document.querySelector("form.confirm-form button[type=submit]").textContent.trim(),
+  shaLen: document.querySelector("form.confirm-form input[name=sha]").value.length,
+})`);
+console.log(`confirm page:         names=${confirm.names} file=${confirm.file} irreversible=${confirm.irreversible} button="${confirm.button}" sha=${confirm.shaLen}ch`);
+if (!confirm.names || !confirm.file) fail("the confirm page does not name what it deletes");
+if (!confirm.irreversible) fail("the confirm page does not say it is irreversible");
+if (confirm.shaLen !== 40) fail("the confirm page carries no SHA");
+if (confirm.button !== "Permanently delete") fail(`unexpected confirm button: ${confirm.button}`);
+
+await evaluate(`document.querySelector("form.confirm-form button[type=submit]").click()`);
+await waitFor("the list after delete", `location.pathname === "/admin" && location.search.includes("deleted=1")`);
+await waitFor("the list reloaded", `document.querySelectorAll("#posts-table tbody tr").length >= ${ROWS_EXPECTED}`, WAIT_MS);
+const gone = await evaluate(`!document.body.innerText.includes(${JSON.stringify(STAMP)})`);
+const finalRows = await evaluate(`document.querySelectorAll("#posts-table tbody tr").length`);
+console.log(`delete:               gone=${gone} rows=${finalRows}`);
+if (!gone) fail("the deleted post is still on the list");
+if (finalRows !== ROWS_EXPECTED) fail(`expected ${ROWS_EXPECTED} rows after delete, got ${finalRows}`);
+
+if (consoleErrors.length) fail("the page raised console errors");
+console.log("lifecycle: OK");
 console.log("browser-check: OK");
 // Close Chrome so the recipe's cleanup can remove the profile directory.
 await send("Browser.close");
