@@ -1,6 +1,6 @@
 [package]
 name = "server"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 authors = ["Jeffery D. Mitchell", "<crusty.rustacean@gmail.com>"]
 description = "The server powering jeff-mitchell.dev"
@@ -18,9 +18,8 @@ actix-files = "0.7.6"
 actix-session = { version = "0.12", features = ["cookie-session"] }
 actix-sse = "0.3"
 actix-web = { version = "4", default-features = false }
-asynk-strim = "0.1"
-futures-core = "0.3"
 datastar = { version = "0.4", features = ["actix-web"] }
+tokio-stream = "0.1"
 anyhow = "1"
 argon2 = "0.6"
 http-body-util = "0.1"
@@ -39,6 +38,11 @@ tracing-actix-web = "0.7"
 tracing-log = "0.2"
 tracing-bunyan-formatter = "0.3"
 tracing-subscriber = { version = "0.3", features = ["registry", "env-filter"] }
+
+# Stand-up app for `just browser-check`; builds only when requested.
+[[example]]
+name = "browser_probe"
+test = false
 
 [dev-dependencies]
 reqwest = { version = "0.13", features = ["json", "cookies", "form"] }

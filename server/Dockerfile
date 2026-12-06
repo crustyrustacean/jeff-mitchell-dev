@@ -12,13 +12,17 @@ WORKDIR /app
 
 # Cache the dependency build: compile against stub sources first so the
 # expensive layer only rebuilds when Cargo.toml / Cargo.lock change.
-# The binary target lives at src/bin/main.rs (declared in Cargo.toml).
+# The binary target lives at src/bin/main.rs (declared in Cargo.toml), and
+# the browser_probe example is declared too, so both need a stub: Cargo
+# validates every declared target's path against the manifest before it
+# builds anything, and refuses if one is missing.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src/bin && \
+RUN mkdir -p src/bin examples && \
     echo "pub fn stub() {}" > src/lib.rs && \
     echo "fn main() {}" > src/bin/main.rs && \
+    echo "fn main() {}" > examples/browser_probe.rs && \
     cargo build --release --bin server && \
-    rm -rf src
+    rm -rf src examples
 
 # Build the real crate on top of the cached dependency artifacts.
 COPY . .

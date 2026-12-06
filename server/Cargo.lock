@@ -296,16 +296,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asynk-strim"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52697735bdaac441a29391a9e97102c74c6ef0f9b60a40cf109b1b404e29d2f6"
-dependencies = [
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2456,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "actix-files",
  "actix-session",
@@ -2464,12 +2454,10 @@ dependencies = [
  "actix-web",
  "anyhow",
  "argon2",
- "asynk-strim",
  "base64 0.22.1",
  "confik",
  "datastar",
  "flux-limiter",
- "futures-core",
  "http-body-util",
  "octocrab",
  "reqwest",
@@ -2478,6 +2466,7 @@ dependencies = [
  "tera",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-actix-web",

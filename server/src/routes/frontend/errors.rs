@@ -1,6 +1,7 @@
 // src/routes/frontend/errors.rs
 
 use crate::template::TemplateRenderer;
+use actix_web::http::header::ContentType;
 use actix_web::{HttpResponse, http::StatusCode, web::Data};
 use serde::Serialize;
 
@@ -57,6 +58,30 @@ pub fn render_error_with(
     action_label: Option<&'static str>,
     action_href: Option<String>,
 ) -> Result<HttpResponse, actix_web::Error> {
+    let html = render_error_html(
+        templates,
+        status,
+        title,
+        message,
+        detail,
+        action_label,
+        action_href,
+    )?;
+    Ok(html_response(status, html))
+}
+
+/// The same page as an HTML string, for error types that must carry the
+/// pre-rendered markup (see [`ContentSourceError`]).
+#[allow(clippy::too_many_arguments)]
+fn render_error_html(
+    templates: &dyn TemplateRenderer,
+    status: StatusCode,
+    title: &'static str,
+    message: impl Into<String>,
+    detail: Option<String>,
+    action_label: Option<&'static str>,
+    action_href: Option<String>,
+) -> Result<String, actix_web::Error> {
     let context = ErrorContext {
         title,
         status_code: status.as_u16(),
@@ -65,10 +90,7 @@ pub fn render_error_with(
         action_label,
         action_href,
     };
-    let html = templates.render("error.html", &serde_json::to_value(&context)?)?;
-    Ok(HttpResponse::build(status)
-        .content_type("text/html")
-        .body(html))
+    Ok(templates.render("error.html", &serde_json::to_value(&context)?)?)
 }
 
 /// Convenience `Data` wrapper for handlers.
@@ -86,8 +108,15 @@ pub fn render_error_data(
 pub fn content_source_error(
     templates: &Data<dyn TemplateRenderer>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    render_error_with(
-        templates.as_ref(),
+    let html = content_source_error_html(templates.as_ref())?;
+    Ok(html_response(StatusCode::INTERNAL_SERVER_ERROR, html))
+}
+
+/// [`content_source_error`] as an HTML string, for error types that must
+/// carry the pre-rendered page (see [`ContentSourceError`]).
+fn content_source_error_html(templates: &dyn TemplateRenderer) -> Result<String, actix_web::Error> {
+    render_error_html(
+        templates,
         StatusCode::INTERNAL_SERVER_ERROR,
         "Posts unavailable",
         "The posts could not be loaded from GitHub.",
@@ -99,6 +128,56 @@ pub fn content_source_error(
         Some("Try again"),
         Some("/admin".to_owned()),
     )
+}
+
+/// Builds an HTML response with the right content type.
+fn html_response(status: StatusCode, body: String) -> HttpResponse {
+    HttpResponse::build(status)
+        .content_type(ContentType::html())
+        .body(body)
+}
+
+/// The content source failed while serving a Datastar endpoint.
+///
+/// Datastar handlers return `impl Responder`, so failures travel through `?`
+/// as `actix_web::Error`. This renders the themed "Posts unavailable" page up
+/// front — `error_response()` is synchronous and cannot touch the templates —
+/// and hands it back unchanged.
+#[derive(Debug)]
+pub struct ContentSourceError {
+    status: StatusCode,
+    body: String,
+}
+
+impl ContentSourceError {
+    pub fn from_templates(templates: &Data<dyn TemplateRenderer>) -> Self {
+        // Rendering the error page can itself fail (template missing); fall
+        // back to a plain message so the original failure is still reported.
+        let body = content_source_error_html(templates.as_ref())
+            .unwrap_or_else(|_| "The posts could not be loaded from GitHub.".to_owned());
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body,
+        }
+    }
+}
+
+impl std::fmt::Display for ContentSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the content source failed to list posts")
+    }
+}
+
+impl actix_web::ResponseError for ContentSourceError {
+    fn status_code(&self) -> StatusCode {
+        self.status
+    }
+
+    fn error_response(&self) -> HttpResponse {
+        HttpResponse::build(self.status)
+            .content_type(ContentType::html())
+            .body(self.body.clone())
+    }
 }
 
 /// Re-renders the login page with an inline alert, preserving the status
