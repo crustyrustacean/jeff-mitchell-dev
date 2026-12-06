@@ -75,7 +75,14 @@ pub struct SplitPost<'a> {
 /// file does not open with a `+++` fence — such a file cannot be edited
 /// surgically and must not be re-serialised, so the editor refuses it.
 pub fn split_post(raw: &str) -> Option<SplitPost<'_>> {
-    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    // The file's newline is whatever terminates its opening fence. Detecting
+    // it there rather than file-wide keeps a mixed file parseable: a body
+    // saved with the other ending must not stop the frontmatter reading.
+    let newline = if raw.starts_with("+++\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut lines = raw.split(newline);
 
     // The fence must be the very first line; leading blank lines are not
@@ -343,7 +350,12 @@ pub fn apply_edit(raw: &str, edit: &PostEdit) -> Option<String> {
         split.body.to_owned()
     } else {
         // The editor sends the bare body; give it the standard separator.
-        let body = edit.body.trim_start_matches(nl);
+        // Browsers submit <textarea> values with CRLF line endings
+        // regardless of the file's, so normalise to the file's own style —
+        // otherwise every save through the panel would flip an LF post to
+        // mixed endings.
+        let body = normalise_newlines(&edit.body, nl);
+        let body = body.trim_start_matches(nl);
         format!("{nl}{body}")
     };
 
@@ -356,6 +368,27 @@ pub fn apply_edit(raw: &str, edit: &PostEdit) -> Option<String> {
     result.push_str(nl);
     result.push_str(&tail);
     Some(result)
+}
+
+/// Rewrites every line ending in `s` to `newline`. CRLF, lone CR, and LF
+/// are all treated as one line break, so input from any source lands on the
+/// file's convention.
+fn normalise_newlines(s: &str, newline: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str(newline);
+            }
+            '\n' => out.push_str(newline),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A filesystem- and URL-safe slug from a title: lowercase, ASCII letters
@@ -426,7 +459,8 @@ fn days_in_month(year: u32, month: u32) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let leap =
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
             if leap { 29 } else { 28 }
         }
         _ => 0,
@@ -528,14 +562,7 @@ mod tests {
     fn a_missing_key_left_empty_is_not_inserted() {
         // No `description`, `draft`, or `tags` in the file; the edit leaves
         // them at their defaults. The file must not gain empty lines.
-        let raw = "+++
-title = \"T\"
-date = 2026-01-01
-categories = [\"C\"]
-+++
-
-B.
-";
+        let raw = "+++\ntitle = \"T\"\ndate = 2026-01-01\ncategories = [\"C\"]\n+++\n\nB.\n";
         let split = split_post(raw).unwrap();
         let edit = PostEdit {
             body: split.body.to_owned(),
@@ -594,14 +621,7 @@ draft = true
     fn untouched_lines_are_carried_verbatim_including_their_quirks() {
         // A real post has `draft = false ` with a trailing space. Saving a
         // different field must not rewrite that line.
-        let raw = "+++
-title = \"T\"
-draft = false 
-draft_note = \"unowned\"
-+++
-
-B.
-";
+        let raw = "+++\ntitle = \"T\"\ndraft = false \ndraft_note = \"unowned\"\n+++\n\nB.\n";
         let split = split_post(raw).unwrap();
         let edit = PostEdit {
             title: "New".into(),
@@ -623,15 +643,39 @@ B.
     }
 
     #[test]
-    fn tag_order_is_preserved_not_resorted() {
-        let raw = "+++
-title = \"T\"
-tags = [\"zeta\", \"alpha\", \"mid\"]
-draft = false
-+++
+    fn a_body_submitted_with_crlf_lands_in_the_files_own_style() {
+        // Browsers normalise <textarea> to CRLF on submit. An LF post must
+        // stay LF; a CRLF post must stay CRLF.
+        let lf = "+++\ntitle = \"T\"\n+++\n\nOld.\n";
+        let split = split_post(lf).unwrap();
+        let edit = PostEdit {
+            body: "New one.\r\nNew two.\r\n".into(),
+            ..read_edit(&split.frontmatter)
+        };
+        let out = apply_edit(lf, &edit).unwrap();
+        assert!(out.ends_with("+++\n\nNew one.\nNew two.\n"), "{out:?}");
+        assert!(!out.contains('\r'), "{out:?}");
 
-B.
-";
+        let crlf = "+++\r\ntitle = \"T\"\r\n+++\r\n\r\nOld.\r\n";
+        let out = apply_edit(crlf, &edit).unwrap();
+        assert!(out.ends_with("New one.\r\nNew two.\r\n"), "{out:?}");
+        assert!(!out.contains("\n") || out.contains("\r\n"), "{out:?}");
+    }
+
+    #[test]
+    fn a_mixed_ending_file_still_parses_by_its_fence() {
+        // Frontmatter in LF, body saved with CRLF: the fence decides.
+        let raw = "+++\ntitle = \"T\"\n+++\n\nBody.\r\nMore.\r\n";
+        let split = split_post(raw).unwrap();
+        assert_eq!(split.newline, "\n");
+        assert_eq!(split.frontmatter, vec!["title = \"T\""]);
+        assert_eq!(split.body, "\nBody.\r\nMore.\r\n");
+    }
+
+    #[test]
+    fn tag_order_is_preserved_not_resorted() {
+        let raw =
+            "+++\ntitle = \"T\"\ntags = [\"zeta\", \"alpha\", \"mid\"]\ndraft = false\n+++\n\nB.\n";
         let split = split_post(raw).unwrap();
         let edit = PostEdit {
             body: split.body.to_owned(),
