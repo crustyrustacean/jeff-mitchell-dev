@@ -77,6 +77,68 @@ server-deny:
 # Run backend server CI (fmt, clippy, tests, cargo-deny)
 ci-server: server-fmt server-clippy server-test server-deny
 
+# Browser-level check of the control panel
+#
+# Starts the real server (examples/browser_probe.rs) with an in-memory content
+# source, drives it in headless Chrome, and asserts Datastar rendered the
+# posts table. This is the check that catches a bundle that never runs, an
+# attribute the bundle does not know, or a response the client rejects —
+# none of which `curl` or the integration tests can see.
+#
+# Needs: Node 22+ and Chrome/Chromium. Local only; not part of ci-server.
+browser-check port="8392" cdp_port="9333":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    app_pid=""
+    chrome_pid=""
+    cleanup() {
+      for pid in "$chrome_pid" "$app_pid"; do
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+      done
+      # Chrome holds its profile files open; only remove once it has exited.
+      [ -n "$chrome_pid" ] && wait "$chrome_pid" 2>/dev/null || true
+      rm -r /tmp/jmd-browser-check 2>/dev/null || true
+    }
+    trap cleanup EXIT
+
+    chrome=""
+    for candidate in "${CHROME_PATH:-}" "/c/Program Files/Google/Chrome/Application/chrome.exe" \
+      "/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \
+      /usr/bin/google-chrome /usr/bin/chromium /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome; do
+      [ -n "$candidate" ] && [ -x "$candidate" ] && chrome="$candidate" && break
+    done
+    [ -n "$chrome" ] || { echo "Chrome not found; set CHROME_PATH" >&2; exit 1; }
+    command -v node >/dev/null || { echo "node not found (need 22+)" >&2; exit 1; }
+
+    # A fixed, named scratch directory under /tmp rather than mktemp: the
+    # cleanup can then name the exact path instead of deleting a variable.
+    rm -r /tmp/jmd-browser-check 2>/dev/null || true
+    mkdir -p /tmp/jmd-browser-check
+    profile="$(cygpath -w /tmp/jmd-browser-check 2>/dev/null || echo /tmp/jmd-browser-check)"
+
+    # The probe reads configuration/*.toml relative to its working directory.
+    cd server
+    cargo build --quiet --example browser_probe
+    "./target/debug/examples/browser_probe{{exe_ext}}" "{{port}}" &
+    app_pid=$!
+    for _ in $(seq 1 50); do
+      curl -fsS "http://127.0.0.1:{{port}}/api/v1/health_check" >/dev/null 2>&1 && break
+      sleep 0.2
+    done
+
+    "$chrome" --headless=new --disable-gpu --no-first-run --no-default-browser-check \
+      --remote-debugging-port={{cdp_port}} --user-data-dir="$profile" \
+      "about:blank" >/dev/null 2>&1 &
+    chrome_pid=$!
+    for _ in $(seq 1 50); do
+      curl -fsS "http://127.0.0.1:{{cdp_port}}/json/version" >/dev/null 2>&1 && break
+      sleep 0.2
+    done
+
+    node scripts/browser-check.mjs "http://127.0.0.1:{{port}}" "{{cdp_port}}"
+
+exe_ext := if os() == "windows" { ".exe" } else { "" }
+
 # Build the server Docker image locally
 server-docker:
     docker build -t jeff-mitchell-dev-server:ci ./server

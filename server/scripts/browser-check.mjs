@@ -1,0 +1,150 @@
+// server/scripts/browser-check.mjs
+//
+// Browser-level check of the control panel, for `just browser-check`.
+//
+// The integration tests prove the *server* side (routes, SSE wire format,
+// templates). This proves the *page*: a real browser loads the shell, Datastar
+// actually runs, fetches the posts fragment, and morphs the table into the
+// DOM. Those are exactly the bugs curl cannot see — a bundle that never
+// executes, an attribute the bundle doesn't recognise, a content-type the
+// client rejects.
+//
+// Usage: node browser-check.mjs <base-url> <chrome-cdp-port> [password]
+// Requires Node 22+ (global WebSocket) and a Chrome/Chromium already running
+// with --remote-debugging-port=<chrome-cdp-port>.
+
+const [baseUrl, cdpPort, password = "correct-horse-battery-staple"] =
+  process.argv.slice(2);
+if (!baseUrl || !cdpPort) {
+  console.error("usage: browser-check.mjs <base-url> <cdp-port> [password]");
+  process.exit(2);
+}
+
+const ROWS_EXPECTED = 3;
+const MARKER = "PROBE TITLE";
+const WAIT_MS = 20_000;
+
+// --- tiny CDP client -------------------------------------------------------
+const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
+const page = targets.find((t) => t.type === "page");
+if (!page) {
+  fail(`no page target on CDP port ${cdpPort} — is Chrome running with --remote-debugging-port?`);
+}
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  ws.onopen = resolve;
+  ws.onerror = () => reject(new Error(`cannot connect to CDP at port ${cdpPort}`));
+});
+let nextId = 0;
+const pending = new Map();
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+  const waiter = pending.get(message.id);
+  if (waiter) {
+    pending.delete(message.id);
+    waiter(message);
+  }
+};
+const send = (method, params = {}) =>
+  new Promise((resolve) => {
+    const id = ++nextId;
+    pending.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+const evaluate = async (expression) => {
+  const result = await send("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (result.result?.exceptionDetails) {
+    throw new Error(
+      `page script failed: ${result.result.exceptionDetails.text} ${JSON.stringify(result.result.exceptionDetails.exception?.description ?? "")}`,
+    );
+  }
+  return result.result.result.value;
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Capture page errors so a failing bundle is reported, not silently ignored.
+const consoleErrors = [];
+send("Runtime.enable");
+ws.addEventListener("message", (event) => {
+  const message = JSON.parse(event.data);
+  if (message.method === "Runtime.exceptionThrown") {
+    consoleErrors.push(
+      message.params.exceptionDetails.exception?.description ??
+        message.params.exceptionDetails.text,
+    );
+  }
+  if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
+    consoleErrors.push(
+      message.params.args.map((a) => a.value ?? a.description ?? "").join(" "),
+    );
+  }
+});
+
+function fail(message) {
+  console.error(`browser-check: FAIL — ${message}`);
+  send("Browser.close").catch(() => {});
+  setTimeout(() => process.exit(1), 300);
+}
+
+// --- the check -------------------------------------------------------------
+// 1. Log in through the real form. Datastar and the fetch need the session
+//    cookie, so the browser — not this script — has to hold it.
+await send("Page.navigate", { url: `${baseUrl}/admin/login` });
+await waitFor("login form", `!!document.querySelector('form[action="/admin/login"] input[name="password"]')`);
+await evaluate(`(() => {
+  document.querySelector('input[name="password"]').value = ${JSON.stringify(password)};
+  document.querySelector('form[action="/admin/login"]').submit();
+  return true;
+})()`);
+
+// 2. Land on the panel and wait for Datastar to replace the loading state.
+await waitFor("control panel after login", `location.pathname === "/admin" && !!document.querySelector("#posts-table")`);
+const loaded = await waitFor(
+  "posts table",
+  `document.querySelectorAll("#posts-table tbody tr").length >= ${ROWS_EXPECTED}`,
+  WAIT_MS,
+);
+
+// 3. Read the DOM back and assert on what a visitor would see.
+const rows = await evaluate(
+  `[...document.querySelectorAll("#posts-table tbody tr")].map((r) => r.innerText.replace(/\\s+/g, " "))`,
+);
+const stillLoading = await evaluate(
+  `document.body.innerText.includes("Loading posts")`,
+);
+const draftBadges = await evaluate(
+  `document.querySelectorAll("#posts-table .badge-draft").length`,
+);
+
+console.log(`rows rendered:   ${rows.length}`);
+for (const row of rows) console.log(`  · ${row}`);
+console.log(`still loading:   ${stillLoading}`);
+console.log(`draft badges:    ${draftBadges}`);
+console.log(`page errors:     ${consoleErrors.length}`);
+for (const error of consoleErrors) console.log(`  ! ${error.split("\n")[0]}`);
+
+if (!loaded) fail(`expected ${ROWS_EXPECTED} rows within ${WAIT_MS / 1000}s`);
+if (stillLoading) fail('"Loading posts" placeholder is still on screen');
+if (!rows.every((row) => row.includes(MARKER))) {
+  fail(`rows do not carry the fixture marker "${MARKER}"`);
+}
+if (draftBadges !== 1) fail(`expected exactly 1 draft badge, found ${draftBadges}`);
+if (consoleErrors.length) fail("the page raised console errors");
+console.log("browser-check: OK");
+// Close Chrome so the recipe's cleanup can remove the profile directory.
+await send("Browser.close");
+ws.close();
+
+// --- helpers ---------------------------------------------------------------
+async function waitFor(what, condition, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await evaluate(condition)) return true;
+    await sleep(250);
+  }
+  fail(`timed out after ${timeoutMs / 1000}s waiting for ${what}`);
+}
