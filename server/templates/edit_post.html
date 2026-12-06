@@ -62,6 +62,7 @@
         <div class="editor-actions">
             <button type="submit">{% if is_new %}Create draft{% else %}Save commit{% endif %}</button>
             <a class="editor-cancel" href="{{ back_href }}">Cancel</a>
+            {% if not is_new %}<a class="editor-delete" href="{{ delete_href }}">Delete post…</a>{% endif %}
         </div>
         <p class="editor-note">{% if is_new %}Creating commits the new file to <code>trunk</code> on GitHub.{% else %}Saving commits to <code>trunk</code> on GitHub, which publishes the site.{% endif %}{% if form.draft %} This post stays unpublished while it is a draft.{% endif %}</p>
     </form>

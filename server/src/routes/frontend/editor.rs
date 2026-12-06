@@ -96,6 +96,8 @@ struct EditorContext<'a> {
     form: EditorView,
     back_href: String,
     save_action: String,
+    /// Link to the delete confirm page; empty on the create page.
+    delete_href: String,
     /// Present when the save was refused: the message, and whether it was
     /// a conflict (which gets its own, more careful wording).
     error: Option<String>,
@@ -193,6 +195,7 @@ pub async fn get_edit_post(
         form: EditorView::from_edit(&form),
         back_href: "/admin".to_owned(),
         save_action: format!("/admin/posts/{}", url_escape(&filename)),
+        delete_href: format!("/admin/posts/{}/delete", url_escape(&filename)),
         error: None,
         conflict: false,
         is_new: false,
@@ -226,6 +229,7 @@ pub async fn post_edit_post(
             form: EditorView::from_form(&form),
             back_href: "/admin".to_owned(),
             save_action: save_action.clone(),
+            delete_href: format!("/admin/posts/{}/delete", url_escape(&filename)),
             error: Some(error),
             conflict,
             is_new: false,
@@ -396,6 +400,7 @@ pub async fn get_new_post(
         },
         back_href: "/admin".to_owned(),
         save_action: "/admin/posts".to_owned(),
+        delete_href: String::new(),
         error: None,
         conflict: false,
         is_new: true,
@@ -419,6 +424,7 @@ pub async fn post_new_post(
             form: EditorView::from_form(&form.to_editor_form()),
             back_href: "/admin".to_owned(),
             save_action: "/admin/posts".to_owned(),
+            delete_href: String::new(),
             error: problem.map(NewPostProblem::message),
             conflict: matches!(problem, Some(NewPostProblem::AlreadyExists(_))),
             is_new: true,
@@ -577,10 +583,102 @@ pub async fn post_toggle_draft(
     }
 }
 
-/// The form the toggle button submits: just the concurrency token.
+/// The form the toggle button and the delete page submit: just the
+/// concurrency token.
 #[derive(Deserialize, Debug, Clone)]
 pub struct DraftToggleForm {
     pub sha: String,
+}
+
+/// `GET /admin/posts/{filename}/delete` — the confirm page. A GET never
+/// deletes; it shows exactly what will go and carries the SHA the user is
+/// looking at, so a change after this point is caught.
+pub async fn get_delete_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+    let context = serde_json::json!({
+        "filename": filename,
+        "sha": entry.sha,
+        "post": {
+            "title": entry.summary.title.clone().unwrap_or_else(|| filename.clone()),
+            "draft": entry.summary.draft,
+        },
+        "delete_action": format!("/admin/posts/{}/delete", url_escape(&filename)),
+        "cancel_href": format!("/admin/posts/{}/edit", url_escape(&filename)),
+    });
+    let html = templates.render("delete_post.html", &context)?;
+    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+}
+
+/// `POST /admin/posts/{filename}/delete` — the act, guarded by the SHA the
+/// confirm page showed.
+pub async fn post_delete_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+    web::Form(form): web::Form<DraftToggleForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    // Check the token before deleting: the content source enforces it too,
+    // but checking first means a stale confirm never reaches a destructive
+    // call, and gives the clearer message.
+    match content.get_post(&filename).await {
+        Ok(entry) if entry.sha != form.sha => {
+            return render_error_page(
+                templates.as_ref(),
+                actix_web::http::StatusCode::CONFLICT,
+                "This post changed since you opened the delete page",
+                format!(
+                    "{filename} was edited after you asked to delete it, so nothing \
+                     was deleted — you may not have seen its latest version. Open it \
+                     to review, then delete again if you still want to."
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return content_error_page(&templates, &filename, e),
+    }
+    match content.delete_post(&filename, &form.sha).await {
+        Ok(()) => Ok(HttpResponse::SeeOther()
+            .insert_header(("Location", "/admin?deleted=1"))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            // A 409 from GitHub: changed between the check and the delete.
+            render_error_page(
+                templates.as_ref(),
+                actix_web::http::StatusCode::CONFLICT,
+                "This post changed since you opened the delete page",
+                format!("{filename} changed, so nothing was deleted. Reload and try again."),
+            )
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to delete post");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
 }
 
 /// A toggle whose row was out of date. There is no typed text to keep, so

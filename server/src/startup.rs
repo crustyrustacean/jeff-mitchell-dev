@@ -139,6 +139,15 @@ async fn run(
                                 "/posts/{filename}/draft",
                                 web::post().to(frontend::post_toggle_draft),
                             )
+                            // Deleting: a confirm page, then the act.
+                            .route(
+                                "/posts/{filename}/delete",
+                                web::post().to(frontend::post_delete_post),
+                            )
+                            .route(
+                                "/posts/{filename}/delete",
+                                web::get().to(frontend::get_delete_post),
+                            )
                             .route(
                                 "/fragments/posts",
                                 web::get().to(frontend::get_posts_fragment),

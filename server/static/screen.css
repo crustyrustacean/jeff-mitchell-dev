@@ -750,4 +750,38 @@
         white-space: nowrap;
     }
 
+
+    .editor-delete {
+        margin-inline-start: auto;
+        font-size: 0.9rem;
+        color: #e5484d;
+    }
+
+    .confirm-page {
+        max-inline-size: 40rem;
+    }
+
+    .confirm-lede {
+        font-size: 1.05rem;
+    }
+
+    .confirm-meta {
+        color: var(--color-text-light);
+        font-size: 0.9rem;
+    }
+
+    .confirm-form {
+        margin-block-start: 1rem;
+    }
+
+    button.danger {
+        color: #e5484d;
+        border-color: #e5484d;
+    }
+
+        button.danger:hover {
+            color: #fff;
+            background-color: #e5484d;
+        }
+
 }
