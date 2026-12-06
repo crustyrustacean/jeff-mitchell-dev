@@ -19,7 +19,7 @@ When I set out to write flux-limiter, I had three specific goals.
 
 The first was understanding from first principles. Rate limiting is simple until you push past basic token buckets and encounter GCRA, an algorithm rooted in old telecom networks that replaces background timers with a single timestamp calculation called Theoretical Arrival Time (TAT). I wanted to work through the math and state transitions myself rather than treating rate limiting as a black box.
 
-The second was code that isn't buried in generic soup. If you've ever tried to read the source code of mature, hyper-optimized Rust crates to learn how they work, you know the pain. Between densely nested trait bounds, phantom types, custom middleware layers, and zero-cost abstraction gymnastics, the core algorithm is almost impossible to follow. I wanted code where a human could open src/flux\_limiter.rs and read the algorithm top to bottom in five minutes.
+The second was code that isn't buried in generic soup. If you've ever tried to read the source code of mature, hyper-optimized Rust crates to learn how they work, you know the pain. Between densely nested trait bounds, phantom types, custom middleware layers, and zero-cost abstraction gymnastics, the core algorithm is almost impossible to follow. I wanted code where a human could open the source and read the algorithm top to bottom in five minutes.
 
 The third was approachable, thorough documentation: a crate that didn't dump raw API signatures onto docs.rs, but explained burst tolerance, error handling strategies (fail-open vs. fail-closed), and how to wire it into a real web service.
 
