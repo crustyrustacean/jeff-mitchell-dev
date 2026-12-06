@@ -131,6 +131,23 @@ async fn run(
                         web::scope("")
                             .wrap(RequireAdmin)
                             .route("", web::get().to(frontend::get_admin_page))
+                            // Creating: the collection and its /new page.
+                            .route("/posts", web::post().to(frontend::post_new_post))
+                            .route("/posts/new", web::get().to(frontend::get_new_post))
+                            // The one-click draft toggle from the table.
+                            .route(
+                                "/posts/{filename}/draft",
+                                web::post().to(frontend::post_toggle_draft),
+                            )
+                            // Deleting: a confirm page, then the act.
+                            .route(
+                                "/posts/{filename}/delete",
+                                web::post().to(frontend::post_delete_post),
+                            )
+                            .route(
+                                "/posts/{filename}/delete",
+                                web::get().to(frontend::get_delete_post),
+                            )
                             .route(
                                 "/fragments/posts",
                                 web::get().to(frontend::get_posts_fragment),

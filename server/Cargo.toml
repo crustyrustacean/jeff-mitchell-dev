@@ -1,6 +1,6 @@
 [package]
 name = "server"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 authors = ["Jeffery D. Mitchell", "<crusty.rustacean@gmail.com>"]
 description = "The server powering jeff-mitchell.dev"
@@ -32,6 +32,7 @@ serde_json = "1"
 thiserror = "2"
 toml = "0.9"
 tera = { version = "2.4.0", features = [ "fast", "glob_fs" ] }
+time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-actix-web = "0.7"

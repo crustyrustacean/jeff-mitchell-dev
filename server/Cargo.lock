@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "actix-files",
  "actix-session",
@@ -2465,6 +2465,7 @@ dependencies = [
  "serde_json",
  "tera",
  "thiserror",
+ "time",
  "tokio",
  "tokio-stream",
  "toml 0.9.12+spec-1.1.0",

@@ -1,3 +1,6 @@
+mod create;
+mod delete;
+mod toggle;
 // tests/api
 
 mod auth;

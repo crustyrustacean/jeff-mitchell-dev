@@ -5,7 +5,7 @@
 // gives the natural error-and-retry path. Datastar stays on the list page.
 
 use crate::github::edit::{self, PostEdit};
-use crate::github::{BlogContentSource, ContentError, SavePostRequest};
+use crate::github::{BlogContentSource, ContentError, CreatePostRequest, SavePostRequest};
 use crate::routes::frontend::errors::{ContentSourceError, render_error_page};
 use crate::template::TemplateRenderer;
 use actix_web::{HttpResponse, web, web::Data};
@@ -46,7 +46,7 @@ pub enum FormProblem {
 }
 
 impl FormProblem {
-    fn message(&self) -> &'static str {
+    pub(crate) fn message(&self) -> &'static str {
         match self {
             FormProblem::TitleEmpty => "A title is required.",
             FormProblem::DateInvalid => "The date must be a real calendar day written YYYY-MM-DD.",
@@ -96,6 +96,8 @@ struct EditorContext<'a> {
     form: EditorView,
     back_href: String,
     save_action: String,
+    /// Link to the delete confirm page; empty on the create page.
+    delete_href: String,
     /// Present when the save was refused: the message, and whether it was
     /// a conflict (which gets its own, more careful wording).
     error: Option<String>,
@@ -193,6 +195,7 @@ pub async fn get_edit_post(
         form: EditorView::from_edit(&form),
         back_href: "/admin".to_owned(),
         save_action: format!("/admin/posts/{}", url_escape(&filename)),
+        delete_href: format!("/admin/posts/{}/delete", url_escape(&filename)),
         error: None,
         conflict: false,
         is_new: false,
@@ -226,6 +229,7 @@ pub async fn post_edit_post(
             form: EditorView::from_form(&form),
             back_href: "/admin".to_owned(),
             save_action: save_action.clone(),
+            delete_href: format!("/admin/posts/{}/delete", url_escape(&filename)),
             error: Some(error),
             conflict,
             is_new: false,
@@ -311,6 +315,397 @@ pub async fn post_edit_post(
             Err(ContentSourceError::from_templates(&templates).into())
         }
     }
+}
+
+/// The form for a new post. Same fields as the editor, minus the SHA: there
+/// is no file yet to be concurrent with. Text fields default when absent so
+/// a trimmed-down form is not a 400.
+#[derive(Deserialize, Debug, Clone)]
+pub struct NewPostForm {
+    pub title: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub categories: String,
+    #[serde(default)]
+    pub tags: String,
+    pub draft: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl NewPostForm {
+    fn to_editor_form(&self) -> EditorForm {
+        EditorForm {
+            title: self.title.clone(),
+            date: self.date.clone(),
+            description: self.description.clone(),
+            categories: self.categories.clone(),
+            tags: self.tags.clone(),
+            draft: self.draft.clone(),
+            body: self.body.clone(),
+            sha: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NewPostProblem {
+    Form(FormProblem),
+    /// The title has no letters or digits, so there is no filename to make.
+    TitleHasNoSlug,
+    /// A post with this filename already exists.
+    AlreadyExists(String),
+}
+
+impl NewPostProblem {
+    fn message(&self) -> String {
+        match self {
+            NewPostProblem::Form(problem) => problem.message().to_owned(),
+            NewPostProblem::TitleHasNoSlug => {
+                "The title needs at least one letter or number, so a filename can be made \
+                 from it."
+                    .to_owned()
+            }
+            NewPostProblem::AlreadyExists(filename) => {
+                format!("A post named {filename} already exists. Choose a different title or date.")
+            }
+        }
+    }
+}
+
+/// `GET /admin/posts/new` — a blank editor. A new post starts as a draft
+/// dated today: publishing it is a deliberate act.
+pub async fn get_new_post(
+    templates: Data<dyn TemplateRenderer>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let today = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map(|s| s[..10].to_owned())
+        .unwrap_or_default();
+    let context = EditorContext {
+        title: "New post | Control Panel".to_owned(),
+        filename: "the filename comes from the title and date",
+        sha: "",
+        form: EditorView {
+            title: String::new(),
+            date: today,
+            description: String::new(),
+            categories: String::new(),
+            tags: String::new(),
+            draft: true,
+            body: String::new(),
+        },
+        back_href: "/admin".to_owned(),
+        save_action: "/admin/posts".to_owned(),
+        delete_href: String::new(),
+        error: None,
+        conflict: false,
+        is_new: true,
+    };
+    let html = templates.render("edit_post.html", &serde_json::to_value(&context)?)?;
+    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+}
+
+/// `POST /admin/posts` — validate, scaffold, commit. Lands on the new
+/// post's editor, so the next step (writing it) is one page away.
+pub async fn post_new_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    web::Form(form): web::Form<NewPostForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let render_back = |problem: Option<&NewPostProblem>| -> Result<String, actix_web::Error> {
+        let context = EditorContext {
+            title: "New post | Control Panel".to_owned(),
+            filename: "the filename comes from the title and date",
+            sha: "",
+            form: EditorView::from_form(&form.to_editor_form()),
+            back_href: "/admin".to_owned(),
+            save_action: "/admin/posts".to_owned(),
+            delete_href: String::new(),
+            error: problem.map(NewPostProblem::message),
+            conflict: matches!(problem, Some(NewPostProblem::AlreadyExists(_))),
+            is_new: true,
+        };
+        let context = serde_json::to_value(&context)?;
+        Ok(templates.render("edit_post.html", &context)?)
+    };
+
+    // 1. Validate before touching the content source. The title is judged
+    //    fully first: a title with no letters or digits has no filename,
+    //    and that is the thing the user can fix.
+    let title = form.title.trim();
+    if title.is_empty() {
+        let html = render_back(Some(&NewPostProblem::Form(FormProblem::TitleEmpty)))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    }
+    let filename = edit::post_filename(form.date.trim(), title);
+    if !edit::is_post_filename(&filename) {
+        let problem = if edit::slugify(title).is_empty() {
+            NewPostProblem::TitleHasNoSlug
+        } else {
+            NewPostProblem::Form(FormProblem::DateInvalid)
+        };
+        let html = render_back(Some(&problem))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    }
+    let new_edit = match form.to_editor_form().into_edit() {
+        Ok(edit) => edit,
+        Err(problem) => {
+            let html = render_back(Some(&NewPostProblem::Form(problem)))?;
+            return Ok(HttpResponse::UnprocessableEntity()
+                .content_type("text/html")
+                .body(html));
+        }
+    };
+    let Some(raw) = edit::scaffold_post(&new_edit) else {
+        let html = render_back(Some(&NewPostProblem::Form(FormProblem::DateInvalid)))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    };
+
+    // 2. Commit. The source refuses a taken filename, so a race between
+    //    the check and the write cannot overwrite anything.
+    let result = content
+        .create_post(CreatePostRequest {
+            filename: filename.clone(),
+            content: raw,
+            commit_message: format!("New post: {}", new_edit.title),
+        })
+        .await;
+    match result {
+        Ok(_) => Ok(HttpResponse::SeeOther()
+            .insert_header((
+                "Location",
+                format!("/admin/posts/{}/edit?created=1", url_escape(&filename)),
+            ))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            let (problem, status) = match e.downcast_ref::<ContentError>() {
+                Some(ContentError::AlreadyExists(name)) => (
+                    NewPostProblem::AlreadyExists(name.clone()),
+                    actix_web::http::StatusCode::CONFLICT,
+                ),
+                _ => {
+                    // Read-only source, or the like: the editor's own page
+                    // explains it.
+                    return content_error_page(&templates, &filename, e);
+                }
+            };
+            let html = render_back(Some(&problem))?;
+            Ok(HttpResponse::build(status)
+                .content_type("text/html")
+                .body(html))
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to create post");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+/// `POST /admin/posts/{filename}/draft` — flip the draft flag in place.
+///
+/// The table's one-button form. Same guard as a save: the SHA the row was
+/// rendered with must still be current, so a toggle cannot clobber an edit
+/// made in between. Redirects back to the list on success.
+pub async fn post_toggle_draft(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+    web::Form(form): web::Form<DraftToggleForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+    if entry.sha != form.sha {
+        return toggle_conflict_page(&templates, &filename);
+    }
+    let Some(raw) = edit::toggle_draft(&entry.raw_markdown) else {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Cannot change this post",
+            format!("{filename} has no well-formed `+++` frontmatter block."),
+        );
+    };
+    let was_draft = entry.summary.draft;
+    let commit_message = if was_draft {
+        format!(
+            "Publish post: {}",
+            entry.summary.title.clone().unwrap_or_default()
+        )
+    } else {
+        format!(
+            "Unpublish post: {}",
+            entry.summary.title.clone().unwrap_or_default()
+        )
+    };
+    let result = content
+        .save_post(SavePostRequest {
+            filename: filename.clone(),
+            content: raw,
+            sha: form.sha.clone(),
+            commit_message,
+        })
+        .await;
+    match result {
+        Ok(_) => Ok(HttpResponse::SeeOther()
+            .insert_header((
+                "Location",
+                format!(
+                    "/admin?{}",
+                    if was_draft {
+                        "published=1"
+                    } else {
+                        "unpublished=1"
+                    }
+                ),
+            ))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            // The most likely cause is a 409 from GitHub: the post changed
+            // between the read and the write. Say so rather than redirect
+            // as if it had worked.
+            toggle_conflict_page(&templates, &filename)
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to toggle draft");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+/// The form the toggle button and the delete page submit: just the
+/// concurrency token.
+#[derive(Deserialize, Debug, Clone)]
+pub struct DraftToggleForm {
+    pub sha: String,
+}
+
+/// `GET /admin/posts/{filename}/delete` — the confirm page. A GET never
+/// deletes; it shows exactly what will go and carries the SHA the user is
+/// looking at, so a change after this point is caught.
+pub async fn get_delete_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    let entry = match content.get_post(&filename).await {
+        Ok(entry) => entry,
+        Err(e) => return content_error_page(&templates, &filename, e),
+    };
+    let context = serde_json::json!({
+        "filename": filename,
+        "sha": entry.sha,
+        "post": {
+            "title": entry.summary.title.clone().unwrap_or_else(|| filename.clone()),
+            "draft": entry.summary.draft,
+        },
+        "delete_action": format!("/admin/posts/{}/delete", url_escape(&filename)),
+        "cancel_href": format!("/admin/posts/{}/edit", url_escape(&filename)),
+    });
+    let html = templates.render("delete_post.html", &context)?;
+    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+}
+
+/// `POST /admin/posts/{filename}/delete` — the act, guarded by the SHA the
+/// confirm page showed.
+pub async fn post_delete_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    path: web::Path<String>,
+    web::Form(form): web::Form<DraftToggleForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let filename = path.into_inner();
+    if !edit::is_post_filename(&filename) {
+        return render_error_page(
+            templates.as_ref(),
+            actix_web::http::StatusCode::NOT_FOUND,
+            "Post not found",
+            format!("{filename} is not a post."),
+        );
+    }
+    // Check the token before deleting: the content source enforces it too,
+    // but checking first means a stale confirm never reaches a destructive
+    // call, and gives the clearer message.
+    match content.get_post(&filename).await {
+        Ok(entry) if entry.sha != form.sha => {
+            return render_error_page(
+                templates.as_ref(),
+                actix_web::http::StatusCode::CONFLICT,
+                "This post changed since you opened the delete page",
+                format!(
+                    "{filename} was edited after you asked to delete it, so nothing \
+                     was deleted — you may not have seen its latest version. Open it \
+                     to review, then delete again if you still want to."
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return content_error_page(&templates, &filename, e),
+    }
+    match content.delete_post(&filename, &form.sha).await {
+        Ok(()) => Ok(HttpResponse::SeeOther()
+            .insert_header(("Location", "/admin?deleted=1"))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            // A 409 from GitHub: changed between the check and the delete.
+            render_error_page(
+                templates.as_ref(),
+                actix_web::http::StatusCode::CONFLICT,
+                "This post changed since you opened the delete page",
+                format!("{filename} changed, so nothing was deleted. Reload and try again."),
+            )
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to delete post");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+/// A toggle whose row was out of date. There is no typed text to keep, so
+/// the page just explains and points back at the list, which is current.
+fn toggle_conflict_page(
+    templates: &Data<dyn TemplateRenderer>,
+    filename: &str,
+) -> Result<HttpResponse, actix_web::Error> {
+    render_error_page(
+        templates.as_ref(),
+        actix_web::http::StatusCode::CONFLICT,
+        "That row was out of date",
+        format!(
+            "{filename} changed since the list was loaded, so its status was \
+             not changed. Reload the posts list and try again."
+        ),
+    )
 }
 
 fn conflict_message(filename: &str) -> String {

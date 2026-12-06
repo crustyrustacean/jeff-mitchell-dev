@@ -187,6 +187,46 @@ impl BlogContentSource for FixtureSource {
         };
         Box::pin(ready(result))
     }
+
+    fn create_post(
+        &self,
+        request: server::github::CreatePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        let mut files = self.files.lock().unwrap();
+        let result = if files.contains_key(&request.filename) {
+            Err(server::github::ContentError::AlreadyExists(request.filename.clone()).into())
+        } else {
+            let sha = content_sha(&request.content);
+            files.insert(
+                request.filename.clone(),
+                StoredFile {
+                    sha: sha.clone(),
+                    raw: request.content.clone(),
+                },
+            );
+            Ok(sha)
+        };
+        Box::pin(ready(result))
+    }
+
+    fn delete_post(
+        &self,
+        filename: &str,
+        sha: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        let mut files = self.files.lock().unwrap();
+        let result = match files.get(filename) {
+            None => Err(server::github::ContentError::NotFound(filename.to_owned()).into()),
+            Some(stored) if stored.sha != sha => {
+                Err(server::github::ContentError::Conflict(filename.to_owned()).into())
+            }
+            Some(_) => {
+                files.remove(filename);
+                Ok(())
+            }
+        };
+        Box::pin(ready(result))
+    }
 }
 
 #[tokio::main]

@@ -1,0 +1,30 @@
+{% extends "base_admin.html" %}
+{% block title %}Delete {{ post.title }} | Control Panel{% endblock title %}
+{% block footer_nav %}
+<a href="https://jeff-mitchell.dev/">Home</a>
+<a href="https://jeff-mitchell.dev/blog/">Blog</a>
+<a href="/admin">All posts</a>
+{% endblock footer_nav %}
+{% block content %}
+<div class="admin-page confirm-page">
+    <h3>Delete post</h3>
+
+    <p class="confirm-lede">You are about to delete <strong>{{ post.title }}</strong>.</p>
+    <p class="editor-filename"><code>{{ filename }}</code></p>
+    {% if post.draft %}<p class="confirm-meta">This post is a draft and was never published.</p>
+    {% else %}<p class="confirm-meta">This post is published. Deleting it removes it from the site on the next deploy.</p>
+    {% endif %}
+
+    <p class="admin-alert admin-alert-warning" role="alert">
+        This cannot be undone from the panel. The file stays in git history, so it can be restored from there, but any work not yet committed would be lost.
+    </p>
+
+    <form method="post" action="{{ delete_action }}" class="confirm-form">
+        <input type="hidden" name="sha" value="{{ sha }}">
+        <div class="editor-actions">
+            <button type="submit" class="danger">Permanently delete</button>
+            <a class="editor-cancel" href="{{ cancel_href }}">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock content %}
