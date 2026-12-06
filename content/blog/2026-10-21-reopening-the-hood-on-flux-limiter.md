@@ -4,7 +4,7 @@ date = 2026-10-17
 description = "A year after publishing my GCRA rate limiter, a stranger's benchmark crate revealed it was the slowest column in their comparison table. This is the audit, the first criterion numbers of the crate's life, and what running before walking actually cost."
 categories = ["Projects"]
 tags = ["rust", "flux-limiter", "gcra", "benchmarking", "criterion", "ai-assisted"]
-draft = true
+draft = false
 aliases = ["/2026-10-17-reopening-the-hood-on-flux-limiter"]
 +++
 
