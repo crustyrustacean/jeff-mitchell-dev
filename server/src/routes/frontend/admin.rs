@@ -1,16 +1,13 @@
 // src/routes/frontend/admin.rs
 
 use crate::github::{BlogContentSource, PostEntry, PostSummary};
+use crate::routes::frontend::errors::ContentSourceError;
 use crate::routes::frontend::errors::content_source_error;
+use crate::routes::sse::datastar_sse;
 use crate::template::TemplateRenderer;
-use actix_sse::{Event, Sse};
-use actix_web::body::InfallibleStream;
-use actix_web::{HttpResponse, web::Data};
-use asynk_strim::{Yielder, stream_fn};
+use actix_web::{HttpResponse, Responder, web::Data};
 use datastar::prelude::{ElementPatchMode, PatchElements};
-use futures_core::Stream;
 use serde::Serialize;
-use std::pin::Pin;
 use std::sync::Arc;
 
 #[derive(Serialize)]
@@ -107,20 +104,11 @@ pub async fn get_admin_page(
 pub async fn get_posts_fragment(
     templates: Data<dyn TemplateRenderer>,
     content: Data<Arc<dyn BlogContentSource>>,
-) -> Result<
-    actix_web::Either<
-        Sse<InfallibleStream<Pin<Box<dyn Stream<Item = Event> + Send>>>>,
-        HttpResponse,
-    >,
-    actix_web::Error,
-> {
-    let entries = match content.list_posts().await {
-        Ok(entries) => entries,
-        Err(e) => {
-            tracing::error!(error = ?e, "failed to list posts for fragment");
-            return Ok(actix_web::Either::Right(content_source_error(&templates)?));
-        }
-    };
+) -> Result<impl Responder, actix_web::Error> {
+    let entries = content.list_posts().await.map_err(|e| {
+        tracing::error!(error = ?e, "failed to list posts for fragment");
+        ContentSourceError::from_templates(&templates)
+    })?;
 
     let mut rows: Vec<PostRow> = entries.iter().map(PostRow::from).collect();
     rows.sort_by(|a, b| b.date.cmp(&a.date));
@@ -136,13 +124,8 @@ pub async fn get_posts_fragment(
     let patch = PatchElements::new(html)
         .selector("#posts-table")
         .mode(ElementPatchMode::Inner);
-    let event: Event = patch.into();
 
-    let stream = stream_fn(move |mut yielder: Yielder<Event>| async move {
-        yielder.yield_item(event).await;
-    });
-    let boxed: Pin<Box<dyn Stream<Item = Event> + Send>> = Box::pin(stream);
-    Ok(actix_web::Either::Left(Sse::from_infallible_stream(boxed)))
+    Ok(datastar_sse([patch.into_datastar_event()]))
 }
 
 #[cfg(test)]
