@@ -1,6 +1,7 @@
 // tests/api
 
 mod auth;
+mod editor;
 mod errors;
 mod health_check;
 mod helpers;

@@ -25,6 +25,11 @@ const MARKER = "PROBE TITLE";
 const WAIT_MS = 20_000;
 
 // --- tiny CDP client -------------------------------------------------------
+process.on("uncaughtException", (error) => {
+  console.error(`browser-check: FAIL — ${error.message}`);
+  process.exit(1);
+});
+
 const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
 const page = targets.find((t) => t.type === "page");
 if (!page) {
@@ -134,6 +139,55 @@ if (!rows.every((row) => row.includes(MARKER))) {
 }
 if (draftBadges !== 1) fail(`expected exactly 1 draft badge, found ${draftBadges}`);
 if (consoleErrors.length) fail("the page raised console errors");
+console.log("list: OK");
+
+// --- the editor, end to end ------------------------------------------------
+// Open it from the table's own link (so the href is proven, not assumed),
+// check it is pre-filled, change the title, save, and confirm the save
+// landed by reading the new title back from the list and the editor.
+await evaluate(`document.querySelector('a[href*="/admin/posts/"][href$="/edit"]').click()`);
+await waitFor("the editor", `location.pathname.endsWith("/edit") && !!document.querySelector("form.editor-form")`);
+const prefilled = await evaluate(`({
+  title: document.querySelector("#title").value,
+  date: document.querySelector("#date").value,
+  body: document.querySelector("#body").value,
+  sha: document.querySelector("input[name=sha]").value.length,
+  hasAliasesText: document.body.innerText.includes("aliases ="),
+})`);
+console.log(`editor pre-filled:   title=${JSON.stringify(prefilled.title)} date=${prefilled.date} sha=${prefilled.sha}ch`);
+if (prefilled.title !== "PROBE TITLE 0") fail(`editor title not pre-filled: ${prefilled.title}`);
+if (prefilled.date !== "2026-12-05") fail(`editor date not pre-filled: ${prefilled.date}`);
+if (prefilled.sha !== 40) fail(`editor carries no blob SHA (got ${prefilled.sha} chars)`);
+if (prefilled.hasAliasesText) fail("frontmatter leaked into the body textarea");
+
+// Type a new title and submit the form the way a user would.
+await evaluate(`(() => {
+  const t = document.querySelector("#title");
+  t.value = "PROBE TITLE EDITED";
+  t.dispatchEvent(new Event("input", { bubbles: true }));
+  document.querySelector("form.editor-form button[type=submit]").click();
+  return true;
+})()`);
+await waitFor("redirect back to the list after save", `location.pathname === "/admin" && location.search.includes("saved=")`);
+await waitFor("the list after save", `document.body.innerText.includes("PROBE TITLE EDITED")`, WAIT_MS);
+console.log("save:                redirected to list, new title visible");
+
+// Re-open the editor: the persisted value reads back, and the body is intact.
+// The list is Datastar-loaded after the redirect, so the link needs a
+// moment to exist before it can be clicked.
+await waitFor("the edited row's link", `[...document.querySelectorAll('a[href$="/edit"]')].some(a => a.textContent.includes("EDITED"))`);
+await evaluate(`[...document.querySelectorAll('a[href$="/edit"]')].find(a => a.textContent.includes("EDITED")).click()`);
+await waitFor(
+  "the editor again",
+  `location.pathname.endsWith("/edit") && document.querySelector("#title")?.value === "PROBE TITLE EDITED"`,
+);
+const after = await evaluate(`({
+  body: document.querySelector("#body").value,
+  date: document.querySelector("#date").value,
+})`);
+if (after.body !== "Body of PROBE TITLE 0." + String.fromCharCode(10)) fail(`body changed unexpectedly: ${JSON.stringify(after.body)}`);
+if (after.date !== "2026-12-05") fail(`date changed unexpectedly: ${after.date}`);
+console.log("read-back:           title persisted, body and date untouched");
 console.log("browser-check: OK");
 // Close Chrome so the recipe's cleanup can remove the profile directory.
 await send("Browser.close");
@@ -146,5 +200,5 @@ async function waitFor(what, condition, timeoutMs = 10_000) {
     if (await evaluate(condition)) return true;
     await sleep(250);
   }
-  fail(`timed out after ${timeoutMs / 1000}s waiting for ${what}`);
+  throw new Error(`timed out after ${timeoutMs / 1000}s waiting for ${what}`);
 }

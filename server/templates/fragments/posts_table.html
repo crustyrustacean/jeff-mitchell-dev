@@ -19,7 +19,11 @@
         <tr>
             <td class="post-date">{{ post.date }}</td>
             <td class="post-title">
+                {%- if post.edit_href -%}
+                <a href="{{ post.edit_href }}">{{ post.title }}</a>
+                {%- else -%}
                 {{ post.title }}
+                {%- endif -%}
                 {%- if post.error %}<span class="post-error" title="{{ post.error }}">⚠</span>{% endif -%}
             </td>
             <td class="post-tags">{{ post.tags }}</td>

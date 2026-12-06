@@ -149,6 +149,194 @@ impl server::github::BlogContentSource for TestContentSource {
     }
 }
 
+/// A writable in-memory content source: parses real frontmatter, hands out
+/// blob SHAs, refuses a save whose SHA is stale (like GitHub's 409), and
+/// records every commit so tests can assert on exactly what was written.
+pub struct InMemoryContent {
+    pub(crate) files: std::sync::Mutex<std::collections::BTreeMap<String, StoredFile>>,
+    pub commits: std::sync::Mutex<Vec<String>>,
+}
+
+#[derive(Clone)]
+pub struct StoredFile {
+    pub sha: String,
+    pub raw: String,
+}
+
+impl InMemoryContent {
+    /// Seed a source with `(filename, raw markdown)` pairs. SHAs are
+    /// deterministic from the content so tests can reference them.
+    pub fn new(files: &[(&str, &str)]) -> Arc<Self> {
+        let files = files
+            .iter()
+            .map(|(name, raw)| {
+                let sha = server::github::edit::split_post(raw)
+                    .map(|_| content_sha(raw))
+                    .unwrap_or_else(|| content_sha(raw));
+                (
+                    (*name).to_owned(),
+                    StoredFile {
+                        sha,
+                        raw: (*raw).to_owned(),
+                    },
+                )
+            })
+            .collect();
+        Arc::new(Self {
+            files: std::sync::Mutex::new(files),
+            commits: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The current content of a file, for assertions.
+    pub fn get(&self, filename: &str) -> Option<String> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(filename)
+            .map(|f| f.raw.clone())
+    }
+
+    /// The commit messages received, in order.
+    pub fn commit_messages(&self) -> Vec<String> {
+        self.commits.lock().unwrap().clone()
+    }
+
+    fn with_entry(
+        &self,
+        filename: &str,
+    ) -> Result<(StoredFile, server::github::PostEntry), server::github::ContentError> {
+        let files = self.files.lock().unwrap();
+        let stored = files
+            .get(filename)
+            .cloned()
+            .ok_or_else(|| server::github::ContentError::NotFound(filename.to_owned()))?;
+        let summary =
+            server::github::parse_post_summary(filename, stored.raw.len() as u64, &stored.raw);
+        let entry = server::github::PostEntry {
+            summary,
+            sha: stored.sha.clone(),
+            raw_markdown: stored.raw.clone(),
+        };
+        Ok((stored, entry))
+    }
+}
+
+/// A stable stand-in for a Git blob SHA.
+pub fn content_sha(raw: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut h);
+    format!("{:040x}", h.finish())
+}
+
+impl server::github::BlogContentSource for InMemoryContent {
+    fn list_posts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<server::github::PostEntry>>> + Send + '_>>
+    {
+        let files = self.files.lock().unwrap();
+        let mut entries: Vec<server::github::PostEntry> = files
+            .iter()
+            .filter(|(name, _)| server::github::edit::is_post_filename(name))
+            .map(|(name, stored)| server::github::PostEntry {
+                summary: server::github::parse_post_summary(
+                    name,
+                    stored.raw.len() as u64,
+                    &stored.raw,
+                ),
+                sha: stored.sha.clone(),
+                raw_markdown: stored.raw.clone(),
+            })
+            .collect();
+        entries.sort_by(|a, b| b.summary.filename.cmp(&a.summary.filename));
+        Box::pin(ready(Ok(entries)))
+    }
+
+    fn get_post(
+        &self,
+        filename: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<server::github::PostEntry>> + Send + '_>> {
+        let result = self
+            .with_entry(filename)
+            .map(|(_, entry)| entry)
+            .map_err(Into::into);
+        Box::pin(ready(result))
+    }
+
+    fn save_post(
+        &self,
+        request: server::github::SavePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        let mut files = self.files.lock().unwrap();
+        let result = match files.get_mut(&request.filename) {
+            None => Err(server::github::ContentError::NotFound(request.filename.clone()).into()),
+            Some(stored) if stored.sha != request.sha => {
+                Err(server::github::ContentError::Conflict(request.filename.clone()).into())
+            }
+            Some(stored) => {
+                let new_sha = content_sha(&request.content);
+                stored.sha = new_sha.clone();
+                stored.raw = request.content.clone();
+                self.commits
+                    .lock()
+                    .unwrap()
+                    .push(request.commit_message.clone());
+                Ok(new_sha)
+            }
+        };
+        Box::pin(ready(result))
+    }
+
+    fn create_post(
+        &self,
+        request: server::github::CreatePostRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + '_>> {
+        let mut files = self.files.lock().unwrap();
+        let result = if files.contains_key(&request.filename) {
+            Err(server::github::ContentError::AlreadyExists(request.filename.clone()).into())
+        } else {
+            let sha = content_sha(&request.content);
+            files.insert(
+                request.filename.clone(),
+                StoredFile {
+                    sha: sha.clone(),
+                    raw: request.content.clone(),
+                },
+            );
+            self.commits
+                .lock()
+                .unwrap()
+                .push(request.commit_message.clone());
+            Ok(sha)
+        };
+        Box::pin(ready(result))
+    }
+
+    fn delete_post(
+        &self,
+        filename: &str,
+        sha: &str,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+        let mut files = self.files.lock().unwrap();
+        let result = match files.get(filename) {
+            None => Err(server::github::ContentError::NotFound(filename.to_owned()).into()),
+            Some(stored) if stored.sha != sha => {
+                Err(server::github::ContentError::Conflict(filename.to_owned()).into())
+            }
+            Some(_) => {
+                files.remove(filename);
+                self.commits
+                    .lock()
+                    .unwrap()
+                    .push(format!("Delete post {filename}"));
+                Ok(())
+            }
+        };
+        Box::pin(ready(result))
+    }
+}
+
 impl TestApp {
     /// POSTs login credentials and stores the returned session cookie on
     /// the test client, authenticating subsequent requests.

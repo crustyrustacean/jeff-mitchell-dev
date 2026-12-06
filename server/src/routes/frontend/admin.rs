@@ -20,6 +20,10 @@ struct AdminContext {
 
 #[derive(Serialize)]
 struct PostRow {
+    filename: String,
+    /// Link to the editor, pre-encoded; empty when the file cannot be
+    /// edited (no well-formed frontmatter), so the title renders as text.
+    edit_href: String,
     title: String,
     date: String,
     description: String,
@@ -38,6 +42,17 @@ impl From<&PostEntry> for PostRow {
 impl PostRow {
     fn from_summary(summary: &PostSummary) -> Self {
         Self {
+            filename: summary.filename.clone(),
+            edit_href: if crate::github::edit::is_post_filename(&summary.filename)
+                && summary.error.is_none()
+            {
+                format!(
+                    "/admin/posts/{}/edit",
+                    crate::routes::frontend::editor::url_escape(&summary.filename)
+                )
+            } else {
+                String::new()
+            },
             title: summary
                 .title
                 .clone()

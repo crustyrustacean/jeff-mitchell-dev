@@ -135,6 +135,14 @@ async fn run(
                                 "/fragments/posts",
                                 web::get().to(frontend::get_posts_fragment),
                             )
+                            .route(
+                                "/posts/{filename}/edit",
+                                web::get().to(frontend::get_edit_post),
+                            )
+                            .route(
+                                "/posts/{filename}",
+                                web::post().to(frontend::post_edit_post),
+                            )
                             .route("/logout", web::post().to(post_logout))
                             // Unknown /admin/... paths: resolve *inside*
                             // the guarded scope so anonymous visitors are
