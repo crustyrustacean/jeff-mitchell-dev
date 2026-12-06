@@ -13,7 +13,7 @@
         </form>
     </div>
     <div id="posts-table"
-         data-on-load="get /admin/fragments/posts"
+         data-on:load="@get('/admin/fragments/posts')"
          data-indicator="loadingPosts">
         <div class="admin-loading" data-show="$loadingPosts">Loading posts…</div>
     </div>

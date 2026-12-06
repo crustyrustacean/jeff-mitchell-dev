@@ -3,10 +3,15 @@
 use crate::github::{BlogContentSource, PostEntry, PostSummary};
 use crate::routes::frontend::errors::content_source_error;
 use crate::template::TemplateRenderer;
+use actix_sse::{Event, Sse};
+use actix_web::body::InfallibleStream;
 use actix_web::{HttpResponse, web::Data};
+use asynk_strim::{Yielder, stream_fn};
+use datastar::prelude::{ElementPatchMode, PatchElements};
+use futures_core::Stream;
 use serde::Serialize;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
 struct AdminContext {
@@ -92,18 +97,28 @@ pub async fn get_admin_page(
     Ok(HttpResponse::Ok().content_type("text/html").body(html))
 }
 
-/// `GET /admin/fragments/posts` — the posts table fragment. Lives inside
-/// the guarded `/admin` scope, so the session is already verified by the
-/// RequireAdmin middleware before this runs.
+/// `GET /admin/fragments/posts` — the posts table, as a Datastar response.
+///
+/// Datastar's `@get` action consumes a Server-Sent Events stream of
+/// `datastar-patch-elements` events, not a bare HTML body. This streams a
+/// single event that replaces the inner content of `#posts-table` with the
+/// rendered table. Lives inside the guarded `/admin` scope, so the session
+/// is already verified by `RequireAdmin`.
 pub async fn get_posts_fragment(
     templates: Data<dyn TemplateRenderer>,
     content: Data<Arc<dyn BlogContentSource>>,
-) -> Result<HttpResponse, actix_web::Error> {
+) -> Result<
+    actix_web::Either<
+        Sse<InfallibleStream<Pin<Box<dyn Stream<Item = Event> + Send>>>>,
+        HttpResponse,
+    >,
+    actix_web::Error,
+> {
     let entries = match content.list_posts().await {
         Ok(entries) => entries,
         Err(e) => {
             tracing::error!(error = ?e, "failed to list posts for fragment");
-            return content_source_error(&templates);
+            return Ok(actix_web::Either::Right(content_source_error(&templates)?));
         }
     };
 
@@ -115,14 +130,19 @@ pub async fn get_posts_fragment(
         "post_count": rows.len(),
         "draft_count": draft_count,
         "posts": rows,
-        "refreshed_at_unix": SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default(),
     });
-
     let html = templates.render("fragments/posts_table.html", &context)?;
-    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+
+    let patch = PatchElements::new(html)
+        .selector("#posts-table")
+        .mode(ElementPatchMode::Inner);
+    let event: Event = patch.into();
+
+    let stream = stream_fn(move |mut yielder: Yielder<Event>| async move {
+        yielder.yield_item(event).await;
+    });
+    let boxed: Pin<Box<dyn Stream<Item = Event> + Send>> = Box::pin(stream);
+    Ok(actix_web::Either::Left(Sse::from_infallible_stream(boxed)))
 }
 
 #[cfg(test)]

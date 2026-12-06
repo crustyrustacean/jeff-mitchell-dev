@@ -67,8 +67,8 @@ async fn panel_renders_the_posts_table_for_a_logged_in_admin() {
     assert_eq!(reqwest::StatusCode::OK, page.status());
     let shell = page.text().await.unwrap();
     assert!(
-        shell.contains("data-on-load=\"get /admin/fragments/posts\""),
-        "panel shell must wire the Datastar fragment loader"
+        shell.contains("data-on:load=\"@get('/admin/fragments/posts')\""),
+        "panel shell must wire the Datastar fragment loader (data-on:load + @get)"
     );
 
     let fragment = app.get("/admin/fragments/posts").await;
@@ -174,8 +174,36 @@ async fn the_posts_fragment_endpoint_serves_the_table() {
     let response = app.get("/admin/fragments/posts").await;
 
     assert_eq!(reqwest::StatusCode::OK, response.status());
+
+    // Datastar's @get consumes an SSE stream of patch-elements events, not
+    // a bare HTML body. Assert the protocol shape, not just the content.
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "expected an SSE stream, got {content_type:?}"
+    );
     let body = response.text().await.unwrap();
-    assert!(body.contains("<table"), "fragment should be the table");
+    assert!(
+        body.contains("event: datastar-patch-elements"),
+        "must emit a patch-elements event"
+    );
+    assert!(
+        body.contains("selector #posts-table"),
+        "the patch must target the posts-table element"
+    );
+    assert!(
+        body.contains("mode inner"),
+        "the patch must replace the element's inner content"
+    );
+    assert!(
+        body.contains("<table"),
+        "the patch payload should be the rendered table"
+    );
     assert!(body.contains("First Program"));
 }
 
