@@ -26,10 +26,7 @@ async fn logged_in() -> (crate::helpers::TestApp, std::sync::Arc<InMemoryContent
     (app, content)
 }
 
-async fn create(
-    app: &crate::helpers::TestApp,
-    pairs: &[(&str, &str)],
-) -> reqwest::Response {
+async fn create(app: &crate::helpers::TestApp, pairs: &[(&str, &str)]) -> reqwest::Response {
     app.api_client
         .post(format!("{}/admin/posts", app.address))
         .form(pairs)
@@ -138,7 +135,10 @@ async fn a_new_post_can_be_created_published() {
     assert_eq!(response.status().as_u16(), 303);
 
     let raw = content.get("2026-12-25-live-now.md").unwrap();
-    assert!(!raw.contains("draft"), "no draft line when not a draft: {raw}");
+    assert!(
+        !raw.contains("draft"),
+        "no draft line when not a draft: {raw}"
+    );
 }
 
 #[tokio::test]
@@ -213,7 +213,11 @@ async fn a_new_post_with_an_impossible_date_is_refused() {
     let (app, content) = logged_in().await;
     let response = create(
         &app,
-        &[("title", "Fine Title"), ("date", "2026-02-30"), ("draft", "true")],
+        &[
+            ("title", "Fine Title"),
+            ("date", "2026-02-30"),
+            ("draft", "true"),
+        ],
     )
     .await;
 
@@ -246,4 +250,3 @@ async fn the_posts_table_offers_a_new_post_link() {
         "the list links to the new-post page"
     );
 }
-

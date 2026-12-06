@@ -369,9 +369,9 @@ impl NewPostProblem {
                  from it."
                     .to_owned()
             }
-            NewPostProblem::AlreadyExists(filename) => format!(
-                "A post named {filename} already exists. Choose a different title or date."
-            ),
+            NewPostProblem::AlreadyExists(filename) => {
+                format!("A post named {filename} already exists. Choose a different title or date.")
+            }
         }
     }
 }
@@ -548,9 +548,15 @@ pub async fn post_toggle_draft(
     };
     let was_draft = entry.summary.draft;
     let commit_message = if was_draft {
-        format!("Publish post: {}", entry.summary.title.clone().unwrap_or_default())
+        format!(
+            "Publish post: {}",
+            entry.summary.title.clone().unwrap_or_default()
+        )
     } else {
-        format!("Unpublish post: {}", entry.summary.title.clone().unwrap_or_default())
+        format!(
+            "Unpublish post: {}",
+            entry.summary.title.clone().unwrap_or_default()
+        )
     };
     let result = content
         .save_post(SavePostRequest {
@@ -566,7 +572,11 @@ pub async fn post_toggle_draft(
                 "Location",
                 format!(
                     "/admin?{}",
-                    if was_draft { "published=1" } else { "unpublished=1" }
+                    if was_draft {
+                        "published=1"
+                    } else {
+                        "unpublished=1"
+                    }
                 ),
             ))
             .finish()),

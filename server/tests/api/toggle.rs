@@ -38,11 +38,7 @@ async fn row_sha(app: &crate::helpers::TestApp, filename: &str) -> String {
     window[s..s + 40].to_owned()
 }
 
-async fn toggle(
-    app: &crate::helpers::TestApp,
-    filename: &str,
-    sha: &str,
-) -> reqwest::Response {
+async fn toggle(app: &crate::helpers::TestApp, filename: &str, sha: &str) -> reqwest::Response {
     app.api_client
         .post(format!("{}/admin/posts/{filename}/draft", app.address))
         .form(&[("sha", sha)])
@@ -78,9 +74,15 @@ async fn a_draft_row_offers_publish_and_a_published_row_offers_unpublish() {
         html[start..end].to_owned()
     };
     let draft_row = row("2026-10-17-a-draft.md");
-    assert!(draft_row.contains(">Publish<"), "drafts can be published: {draft_row}");
+    assert!(
+        draft_row.contains(">Publish<"),
+        "drafts can be published: {draft_row}"
+    );
     let live_row = row("2026-11-01-live-one.md");
-    assert!(live_row.contains(">Unpublish<"), "published can be drafted: {live_row}");
+    assert!(
+        live_row.contains(">Unpublish<"),
+        "published can be drafted: {live_row}"
+    );
 }
 
 #[tokio::test]
@@ -91,8 +93,16 @@ async fn publishing_a_draft_flips_exactly_the_draft_line_and_commits() {
     let response = toggle(&app, filename, &sha).await;
 
     assert_eq!(response.status().as_u16(), 303);
-    let location = response.headers().get("location").unwrap().to_str().unwrap();
-    assert!(location.starts_with("/admin?"), "back to the list: {location}");
+    let location = response
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        location.starts_with("/admin?"),
+        "back to the list: {location}"
+    );
 
     let saved = content.get(filename).unwrap();
     let changed: Vec<_> = DRAFT
@@ -102,8 +112,14 @@ async fn publishing_a_draft_flips_exactly_the_draft_line_and_commits() {
         .collect();
     assert_eq!(changed.len(), 1, "{changed:#?}");
     assert!(saved.contains("draft = false\r\n"));
-    assert!(saved.contains("aliases = [\"/2026-10-17-a-draft\"]\r\n"), "aliases kept");
-    assert!(saved.ends_with("+++\r\n\r\nBody.\r\n"), "body byte-identical, CRLF kept");
+    assert!(
+        saved.contains("aliases = [\"/2026-10-17-a-draft\"]\r\n"),
+        "aliases kept"
+    );
+    assert!(
+        saved.ends_with("+++\r\n\r\nBody.\r\n"),
+        "body byte-identical, CRLF kept"
+    );
     assert_eq!(
         content.commit_messages(),
         vec!["Publish post: A Draft".to_owned()]
@@ -120,7 +136,10 @@ async fn unpublishing_a_post_with_no_draft_line_adds_one_and_commits() {
 
     let saved = content.get(filename).unwrap();
     assert!(saved.contains("draft = true\n"), "{saved}");
-    assert!(saved.contains("aliases = [\"/2026-11-01-live-one\"]\n"), "aliases kept");
+    assert!(
+        saved.contains("aliases = [\"/2026-11-01-live-one\"]\n"),
+        "aliases kept"
+    );
     assert!(!saved.contains('\r'), "LF file stays LF");
     assert_eq!(
         content.commit_messages(),
@@ -153,7 +172,11 @@ async fn the_section_file_cannot_be_toggled() {
     let (app, content) = logged_in().await;
     let sha = crate::helpers::content_sha("anything");
     let response = toggle(&app, "_index.md", &sha).await;
-    assert_eq!(response.status().as_u16(), 404, "refused by name, before any lookup");
+    assert_eq!(
+        response.status().as_u16(),
+        404,
+        "refused by name, before any lookup"
+    );
     assert!(content.commit_messages().is_empty());
 }
 
@@ -163,5 +186,3 @@ async fn the_toggle_requires_a_session() {
     let response = app.post("/admin/posts/2026-10-17-a-draft.md/draft").await;
     assert_eq!(response.status().as_u16(), 302);
 }
-
-

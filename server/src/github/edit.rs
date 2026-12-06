@@ -404,7 +404,10 @@ pub fn scaffold_post(edit: &PostEdit) -> Option<String> {
         }
     }
     result.push_str("+++\n\n");
-    result.push_str(&normalise_newlines(edit.body.trim_start_matches(['\r', '\n']), "\n"));
+    result.push_str(&normalise_newlines(
+        edit.body.trim_start_matches(['\r', '\n']),
+        "\n",
+    ));
     Some(result)
 }
 
@@ -910,7 +913,10 @@ draft = true
             ..PostEdit::default()
         };
         let raw = scaffold_post(&edit).unwrap();
-        assert_eq!(raw, "+++\ntitle = \"Lean\"\ndate = 2026-12-25\n+++\n\nWords.\n");
+        assert_eq!(
+            raw,
+            "+++\ntitle = \"Lean\"\ndate = 2026-12-25\n+++\n\nWords.\n"
+        );
     }
 
     #[test]
@@ -1004,8 +1010,14 @@ draft = true
     fn toggling_a_published_post_on_changes_only_that_line() {
         let raw = "+++\ntitle = \"Live\"\ndate = 2026-01-01\ndraft = false\naliases = [\"/x\"]\n+++\n\nBody.\n";
         let out = toggle_draft(raw).unwrap();
-        assert_eq!(diff_lines(raw, &out), (vec!["draft = false"], vec!["draft = true"]));
-        assert!(out.contains("aliases = [\"/x\"]\n"), "unowned lines untouched");
+        assert_eq!(
+            diff_lines(raw, &out),
+            (vec!["draft = false"], vec!["draft = true"])
+        );
+        assert!(
+            out.contains("aliases = [\"/x\"]\n"),
+            "unowned lines untouched"
+        );
     }
 
     #[test]
@@ -1061,6 +1073,9 @@ draft = true
         edit.body = split.body.to_owned();
         edit.title = "Changed".into();
         let out = apply_edit(raw, &edit).unwrap();
-        assert!(out.contains("draft = false \n"), "quirk kept when untouched");
+        assert!(
+            out.contains("draft = false \n"),
+            "quirk kept when untouched"
+        );
     }
 }

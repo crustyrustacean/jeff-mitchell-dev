@@ -51,15 +51,25 @@ async fn the_confirm_page_names_the_post_and_asks_before_doing_anything() {
     let html = response.text().await.unwrap();
 
     assert!(html.contains("Delete post"), "heading");
-    assert!(html.contains("Doomed"), "the title, so it is clear what goes");
+    assert!(
+        html.contains("Doomed"),
+        "the title, so it is clear what goes"
+    );
     assert!(html.contains(FILENAME), "the filename");
     assert!(html.contains("cannot be undone"), "says it is irreversible");
     assert!(html.contains("git history"), "and where to recover it from");
     // The only way off the page is a deliberate POST; a GET never deletes.
     assert!(html.contains(&format!("action=\"/admin/posts/{FILENAME}/delete\"")));
-    assert!(html.contains("Permanently delete"), "the button is unambiguous");
+    assert!(
+        html.contains("Permanently delete"),
+        "the button is unambiguous"
+    );
     assert!(html.contains("Cancel"), "and there is a way back");
-    assert_eq!(content.get(FILENAME).unwrap(), POST, "nothing deleted by viewing");
+    assert_eq!(
+        content.get(FILENAME).unwrap(),
+        POST,
+        "nothing deleted by viewing"
+    );
 }
 
 #[tokio::test]
@@ -69,7 +79,12 @@ async fn a_confirmed_delete_removes_the_file_and_commits() {
     let response = delete(&app, FILENAME, &sha).await;
 
     assert_eq!(response.status().as_u16(), 303);
-    let location = response.headers().get("location").unwrap().to_str().unwrap();
+    let location = response
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
     assert_eq!(location, "/admin?deleted=1", "back to the list");
 
     assert!(content.get(FILENAME).is_none(), "the file is gone");
@@ -89,7 +104,11 @@ async fn a_delete_against_a_stale_sha_is_refused_and_nothing_is_deleted() {
     assert_eq!(response.status().as_u16(), 409);
     let html = response.text().await.unwrap();
     assert!(html.contains("changed since"), "explains: {html}");
-    assert_eq!(content.get(FILENAME).unwrap(), POST, "still there, untouched");
+    assert_eq!(
+        content.get(FILENAME).unwrap(),
+        POST,
+        "still there, untouched"
+    );
     assert!(content.commit_messages().is_empty());
 }
 
@@ -109,7 +128,13 @@ async fn the_section_file_cannot_be_deleted() {
     let get = app.get("/admin/posts/_index.md/delete").await;
     assert_eq!(get.status().as_u16(), 404, "no confirm page");
     let post = delete(&app, "_index.md", &sha).await;
-    assert_eq!(post.status().as_u16(), 404, "refused by name, before any lookup");
+    assert_eq!(
+        post.status().as_u16(),
+        404,
+        "refused by name, before any lookup"
+    );
+    assert_eq!(content.get(FILENAME).unwrap(), POST, "no post touched");
+    assert!(content.commit_messages().is_empty(), "no commit");
 }
 
 #[tokio::test]
@@ -149,11 +174,24 @@ async fn the_editor_offers_a_delete_link_but_the_table_does_not() {
     // Deleting is reached from the post's own page, after opening it —
     // never from a row in the list, where a mis-tap on a phone would do.
     let (app, _content) = logged_in().await;
-    let editor = app.get(&format!("/admin/posts/{FILENAME}/edit")).await.text().await.unwrap();
+    let editor = app
+        .get(&format!("/admin/posts/{FILENAME}/edit"))
+        .await
+        .text()
+        .await
+        .unwrap();
     assert!(
         editor.contains(&format!("href=\"/admin/posts/{FILENAME}/delete\"")),
         "the editor links to the confirm page"
     );
-    let table = app.get("/admin/fragments/posts").await.text().await.unwrap();
-    assert!(!table.contains("/delete"), "the table has no delete control");
+    let table = app
+        .get("/admin/fragments/posts")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !table.contains("/delete"),
+        "the table has no delete control"
+    );
 }
