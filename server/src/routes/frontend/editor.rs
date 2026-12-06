@@ -5,7 +5,7 @@
 // gives the natural error-and-retry path. Datastar stays on the list page.
 
 use crate::github::edit::{self, PostEdit};
-use crate::github::{BlogContentSource, ContentError, SavePostRequest};
+use crate::github::{BlogContentSource, ContentError, CreatePostRequest, SavePostRequest};
 use crate::routes::frontend::errors::{ContentSourceError, render_error_page};
 use crate::template::TemplateRenderer;
 use actix_web::{HttpResponse, web, web::Data};
@@ -46,7 +46,7 @@ pub enum FormProblem {
 }
 
 impl FormProblem {
-    fn message(&self) -> &'static str {
+    pub(crate) fn message(&self) -> &'static str {
         match self {
             FormProblem::TitleEmpty => "A title is required.",
             FormProblem::DateInvalid => "The date must be a real calendar day written YYYY-MM-DD.",
@@ -308,6 +308,198 @@ pub async fn post_edit_post(
         }
         Err(e) => {
             tracing::error!(error = ?e, %filename, "failed to save post");
+            Err(ContentSourceError::from_templates(&templates).into())
+        }
+    }
+}
+
+/// The form for a new post. Same fields as the editor, minus the SHA: there
+/// is no file yet to be concurrent with. Text fields default when absent so
+/// a trimmed-down form is not a 400.
+#[derive(Deserialize, Debug, Clone)]
+pub struct NewPostForm {
+    pub title: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub categories: String,
+    #[serde(default)]
+    pub tags: String,
+    pub draft: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl NewPostForm {
+    fn to_editor_form(&self) -> EditorForm {
+        EditorForm {
+            title: self.title.clone(),
+            date: self.date.clone(),
+            description: self.description.clone(),
+            categories: self.categories.clone(),
+            tags: self.tags.clone(),
+            draft: self.draft.clone(),
+            body: self.body.clone(),
+            sha: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NewPostProblem {
+    Form(FormProblem),
+    /// The title has no letters or digits, so there is no filename to make.
+    TitleHasNoSlug,
+    /// A post with this filename already exists.
+    AlreadyExists(String),
+}
+
+impl NewPostProblem {
+    fn message(&self) -> String {
+        match self {
+            NewPostProblem::Form(problem) => problem.message().to_owned(),
+            NewPostProblem::TitleHasNoSlug => {
+                "The title needs at least one letter or number, so a filename can be made \
+                 from it."
+                    .to_owned()
+            }
+            NewPostProblem::AlreadyExists(filename) => format!(
+                "A post named {filename} already exists. Choose a different title or date."
+            ),
+        }
+    }
+}
+
+/// `GET /admin/posts/new` — a blank editor. A new post starts as a draft
+/// dated today: publishing it is a deliberate act.
+pub async fn get_new_post(
+    templates: Data<dyn TemplateRenderer>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let today = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map(|s| s[..10].to_owned())
+        .unwrap_or_default();
+    let context = EditorContext {
+        title: "New post | Control Panel".to_owned(),
+        filename: "the filename comes from the title and date",
+        sha: "",
+        form: EditorView {
+            title: String::new(),
+            date: today,
+            description: String::new(),
+            categories: String::new(),
+            tags: String::new(),
+            draft: true,
+            body: String::new(),
+        },
+        back_href: "/admin".to_owned(),
+        save_action: "/admin/posts".to_owned(),
+        error: None,
+        conflict: false,
+        is_new: true,
+    };
+    let html = templates.render("edit_post.html", &serde_json::to_value(&context)?)?;
+    Ok(HttpResponse::Ok().content_type("text/html").body(html))
+}
+
+/// `POST /admin/posts` — validate, scaffold, commit. Lands on the new
+/// post's editor, so the next step (writing it) is one page away.
+pub async fn post_new_post(
+    templates: Data<dyn TemplateRenderer>,
+    content: Data<Arc<dyn BlogContentSource>>,
+    web::Form(form): web::Form<NewPostForm>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let render_back = |problem: Option<&NewPostProblem>| -> Result<String, actix_web::Error> {
+        let context = EditorContext {
+            title: "New post | Control Panel".to_owned(),
+            filename: "the filename comes from the title and date",
+            sha: "",
+            form: EditorView::from_form(&form.to_editor_form()),
+            back_href: "/admin".to_owned(),
+            save_action: "/admin/posts".to_owned(),
+            error: problem.map(NewPostProblem::message),
+            conflict: matches!(problem, Some(NewPostProblem::AlreadyExists(_))),
+            is_new: true,
+        };
+        let context = serde_json::to_value(&context)?;
+        Ok(templates.render("edit_post.html", &context)?)
+    };
+
+    // 1. Validate before touching the content source. The title is judged
+    //    fully first: a title with no letters or digits has no filename,
+    //    and that is the thing the user can fix.
+    let title = form.title.trim();
+    if title.is_empty() {
+        let html = render_back(Some(&NewPostProblem::Form(FormProblem::TitleEmpty)))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    }
+    let filename = edit::post_filename(form.date.trim(), title);
+    if !edit::is_post_filename(&filename) {
+        let problem = if edit::slugify(title).is_empty() {
+            NewPostProblem::TitleHasNoSlug
+        } else {
+            NewPostProblem::Form(FormProblem::DateInvalid)
+        };
+        let html = render_back(Some(&problem))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    }
+    let new_edit = match form.to_editor_form().into_edit() {
+        Ok(edit) => edit,
+        Err(problem) => {
+            let html = render_back(Some(&NewPostProblem::Form(problem)))?;
+            return Ok(HttpResponse::UnprocessableEntity()
+                .content_type("text/html")
+                .body(html));
+        }
+    };
+    let Some(raw) = edit::scaffold_post(&new_edit) else {
+        let html = render_back(Some(&NewPostProblem::Form(FormProblem::DateInvalid)))?;
+        return Ok(HttpResponse::UnprocessableEntity()
+            .content_type("text/html")
+            .body(html));
+    };
+
+    // 2. Commit. The source refuses a taken filename, so a race between
+    //    the check and the write cannot overwrite anything.
+    let result = content
+        .create_post(CreatePostRequest {
+            filename: filename.clone(),
+            content: raw,
+            commit_message: format!("New post: {}", new_edit.title),
+        })
+        .await;
+    match result {
+        Ok(_) => Ok(HttpResponse::SeeOther()
+            .insert_header((
+                "Location",
+                format!("/admin/posts/{}/edit?created=1", url_escape(&filename)),
+            ))
+            .finish()),
+        Err(e) if e.is::<ContentError>() => {
+            let (problem, status) = match e.downcast_ref::<ContentError>() {
+                Some(ContentError::AlreadyExists(name)) => (
+                    NewPostProblem::AlreadyExists(name.clone()),
+                    actix_web::http::StatusCode::CONFLICT,
+                ),
+                _ => {
+                    // Read-only source, or the like: the editor's own page
+                    // explains it.
+                    return content_error_page(&templates, &filename, e);
+                }
+            };
+            let html = render_back(Some(&problem))?;
+            Ok(HttpResponse::build(status)
+                .content_type("text/html")
+                .body(html))
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, %filename, "failed to create post");
             Err(ContentSourceError::from_templates(&templates).into())
         }
     }

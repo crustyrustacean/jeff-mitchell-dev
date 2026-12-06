@@ -370,6 +370,30 @@ pub fn apply_edit(raw: &str, edit: &PostEdit) -> Option<String> {
     Some(result)
 }
 
+/// Builds the file for a new post from its fields. LF line endings
+/// throughout, as befits a fresh file. Only fields with something to say get
+/// a line — the same rule `apply_edit` uses for inserting a missing key —
+/// so a lean post never starts life with `description = ""`.
+///
+/// Returns `None` when the edit could not make a valid post: no title, or a
+/// date that is not a real calendar day.
+pub fn scaffold_post(edit: &PostEdit) -> Option<String> {
+    if edit.title.trim().is_empty() || !is_valid_date(edit.date.trim()) {
+        return None;
+    }
+    let mut result = String::new();
+    result.push_str("+++\n");
+    for key in OWNED_KEYS {
+        if line_is_meaningful(key, edit) {
+            result.push_str(&render_line(key, edit));
+            result.push('\n');
+        }
+    }
+    result.push_str("+++\n\n");
+    result.push_str(&normalise_newlines(edit.body.trim_start_matches(['\r', '\n']), "\n"));
+    Some(result)
+}
+
 /// Rewrites every line ending in `s` to `newline`. CRLF, lone CR, and LF
 /// are all treated as one line break, so input from any source lands on the
 /// file's convention.
@@ -822,5 +846,119 @@ draft = true
         assert!(!is_valid_date("2026-4-6"));
         assert!(!is_valid_date("2026/04/06"));
         assert!(!is_valid_date("abcdefghij"));
+    }
+
+    // --- scaffolding a new post -------------------------------------------
+
+    /// A new post with every field filled and a slug-safe title.
+    fn full_edit() -> PostEdit {
+        PostEdit {
+            title: "A Fresh Post".into(),
+            date: "2026-12-25".into(),
+            description: "What it is about.".into(),
+            categories: vec!["Rust".into()],
+            tags: vec!["rust".into(), "web".into()],
+            draft: true,
+            body: "First line.\n\nSecond paragraph.\n".into(),
+        }
+    }
+
+    #[test]
+    fn a_new_post_has_taxus_shaped_frontmatter_and_a_body() {
+        let raw = scaffold_post(&full_edit()).unwrap();
+        assert_eq!(
+            raw,
+            "+++\n\
+             title = \"A Fresh Post\"\n\
+             date = 2026-12-25\n\
+             description = \"What it is about.\"\n\
+             categories = [\"Rust\"]\n\
+             tags = [\"rust\", \"web\"]\n\
+             draft = true\n\
+             +++\n\
+             \n\
+             First line.\n\
+             \n\
+             Second paragraph.\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_optionals_post_does_not_gain_empty_lines() {
+        // No description, categories, or tags: the file must not carry
+        // `description = ""` or `tags = []`. Taxus omits these for lean posts
+        // and so do we. A new post starts as a draft unless told otherwise.
+        let edit = PostEdit {
+            title: "Lean".into(),
+            date: "2026-12-25".into(),
+            body: "Words.\n".into(),
+            draft: false,
+            ..PostEdit::default()
+        };
+        let raw = scaffold_post(&edit).unwrap();
+        assert_eq!(raw, "+++\ntitle = \"Lean\"\ndate = 2026-12-25\n+++\n\nWords.\n");
+    }
+
+    #[test]
+    fn a_new_post_is_editable_by_the_surgical_editor() {
+        // The scaffold must be a file `split_post` understands and
+        // `apply_edit` can change — otherwise a post created here could
+        // never be edited here. Saving it unchanged is byte-identical.
+        let edit = full_edit();
+        let raw = scaffold_post(&edit).unwrap();
+        let split = split_post(&raw).unwrap();
+        let read_back = PostEdit {
+            body: split.body.trim_start_matches('\n').to_owned(),
+            ..read_edit(&split.frontmatter)
+        };
+        assert_eq!(read_back.title, edit.title);
+        assert_eq!(read_back.description, edit.description);
+        assert_eq!(read_back.categories, edit.categories);
+        assert_eq!(read_back.tags, edit.tags);
+        assert!(read_back.draft);
+
+        let same = PostEdit {
+            body: split.body.to_owned(),
+            ..read_edit(&split.frontmatter)
+        };
+        assert_eq!(apply_edit(&raw, &same).as_deref(), Some(raw.as_str()));
+    }
+
+    #[test]
+    fn a_scaffolded_body_is_normalised_to_lf() {
+        // The browser submits CRLF; a new file is always written LF, which
+        // is what git and taxus expect for a fresh post.
+        let edit = PostEdit {
+            body: "One.\r\nTwo.\r\n".into(),
+            ..full_edit()
+        };
+        let raw = scaffold_post(&edit).unwrap();
+        assert!(raw.ends_with("+++\n\nOne.\nTwo.\n"), "{raw:?}");
+        assert!(!raw.contains('\r'));
+    }
+
+    #[test]
+    fn a_scaffold_has_a_trailing_newline_even_for_an_empty_body() {
+        // A file with no body still ends cleanly after the separator.
+        let edit = PostEdit {
+            body: String::new(),
+            ..full_edit()
+        };
+        let raw = scaffold_post(&edit).unwrap();
+        assert!(raw.ends_with("+++\n\n"), "{raw:?}");
+    }
+
+    #[test]
+    fn a_scaffold_without_a_title_or_date_is_refused() {
+        let no_title = PostEdit {
+            title: "  ".into(),
+            ..full_edit()
+        };
+        assert!(scaffold_post(&no_title).is_none());
+        let bad_date = PostEdit {
+            date: "2026-02-30".into(),
+            ..full_edit()
+        };
+        assert!(scaffold_post(&bad_date).is_none());
     }
 }
