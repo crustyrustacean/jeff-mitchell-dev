@@ -1,5 +1,7 @@
 // src/github/mod.rs
 
+pub mod edit;
+
 use anyhow::Context;
 use serde::Deserialize;
 use std::collections::BTreeSet;
