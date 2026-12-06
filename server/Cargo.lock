@@ -142,6 +142,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "actix-sse"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e983426d429dcb0dbe873c1c66e0bcafb72bed52d7fd5e8f1f0ecde15844a2a"
+dependencies = [
+ "actix-http",
+ "actix-web",
+ "bytes",
+ "bytestring",
+ "futures-util",
+ "pin-project-lite",
+ "russe",
+ "tokio",
+ "tokio-stream",
+]
+
+[[package]]
 name = "actix-utils"
 version = "3.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -279,6 +296,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "asynk-strim"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52697735bdaac441a29391a9e97102c74c6ef0f9b60a40cf109b1b404e29d2f6"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -400,6 +427,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07acef387a61fe24ed2ee3924f1fe89ac9f4b862dfd72b110109133158d7f9f8"
 dependencies = [
  "bytes",
+ "simdutf8",
 ]
 
 [[package]]
@@ -734,6 +762,18 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot_core",
+]
+
+[[package]]
+name = "datastar"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4878c47442f15ba303632f9a241606e67f4deec016c69c8539e271d8eee3c12"
+dependencies = [
+ "actix-sse",
+ "actix-web",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2154,6 +2194,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "russe"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9354a1583d38f4be2c7ccd8cc6656871d5f5f2b166e7297a80a29bc89116a329"
+dependencies = [
+ "bytes",
+ "bytestring",
+ "impl-more",
+ "itoa",
+ "memchr",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2404,12 +2460,16 @@ version = "0.3.1"
 dependencies = [
  "actix-files",
  "actix-session",
+ "actix-sse",
  "actix-web",
  "anyhow",
  "argon2",
+ "asynk-strim",
  "base64 0.22.1",
  "confik",
+ "datastar",
  "flux-limiter",
+ "futures-core",
  "http-body-util",
  "octocrab",
  "reqwest",
@@ -2747,6 +2807,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
  "tokio",
 ]
 
