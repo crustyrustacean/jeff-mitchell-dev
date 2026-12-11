@@ -16,3 +16,6 @@ server/target
 # Local secrets (GitHub App private key, etc.) — never commit
 .secrets/
 *.pem
+
+# Agent plan files (local only)
+.plans/
