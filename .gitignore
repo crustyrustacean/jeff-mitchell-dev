@@ -19,3 +19,6 @@ server/target
 
 # Agent plan files (local only)
 .plans/
+
+# Python bytecode
+__pycache__/

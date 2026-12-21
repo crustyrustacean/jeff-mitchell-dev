@@ -49,6 +49,9 @@ site-verify:
         exit 1
       fi
     done
+    # Taxus renders a page with no metadata, silently, when its frontmatter is
+    # malformed. Check the source and the rendered titles so CI catches it.
+    python3 scripts/check_frontmatter.py --dist dist
 
 # Run static site CI (build + verify artifacts)
 ci-site: site-build site-verify
