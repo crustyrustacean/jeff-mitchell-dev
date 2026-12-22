@@ -1,4 +1,5 @@
 mod create;
+mod csrf;
 mod delete;
 mod toggle;
 // tests/api
