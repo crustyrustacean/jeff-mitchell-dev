@@ -2,7 +2,7 @@
 
 // dependencies
 use crate::auth::limiter::LoginRateLimiter;
-use crate::auth::middleware::RequireAdmin;
+use crate::auth::middleware::{RequireAdmin, RequireSameOrigin};
 use crate::auth::routes::{get_login_page, post_login, post_logout};
 use crate::auth::session::{Argon2Verifier, PasswordVerifier};
 use crate::configuration::Settings;
@@ -124,6 +124,10 @@ async fn run(
             .service(web::scope("/api/v1").route("/health_check", web::get().to(api::health_check)))
             .service(
                 web::scope("/admin")
+                    // Runs for login as well as the guarded panel: a cross-site
+                    // POST to /admin/login is a login-CSRF attempt, and this
+                    // also keeps forged requests out of the rate limiter.
+                    .wrap(RequireSameOrigin)
                     .route("/login", web::get().to(get_login_page))
                     .route("/login", web::post().to(post_login))
                     .service(

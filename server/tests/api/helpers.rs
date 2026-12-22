@@ -418,17 +418,49 @@ async fn spawn_app_with_content_and_renderer(
     let application_port = application.port();
     drop(tokio::spawn(application.run_until_stopped()));
 
+    let address = format!("http://localhost:{}", application_port);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         // Retain the session cookie issued by /admin/login so tests can
         // make authenticated requests after logging in.
         .cookie_store(true)
+        // Behave like a browser on the happy path: every request carries a
+        // same-origin `Origin`, which the CSRF check on state-changing
+        // requests requires. Tests that exercise the refusal build their
+        // own client via `cross_site_post`.
+        .default_headers(reqwest::header::HeaderMap::from_iter([
+            (reqwest::header::ORIGIN, address.parse().unwrap()),
+            (
+                reqwest::header::HeaderName::from_static("sec-fetch-site"),
+                "same-origin".parse().unwrap(),
+            ),
+        ]))
         .build()
         .unwrap();
 
     TestApp {
-        address: format!("http://localhost:{}", application_port),
+        address: address.clone(),
         port: application_port,
         api_client: client,
     }
+}
+
+/// A `POST` to `path` that a browser on another site would send: it carries
+/// the test client's session cookie, but an `Origin` and `Sec-Fetch-Site`
+/// naming the attacker. Used to prove the CSRF refusal is what stops it,
+/// not a missing session. Headers are per-request so they override the
+/// client's same-origin defaults.
+pub fn cross_site_post(app: &TestApp, path: &str, origin: &str) -> reqwest::RequestBuilder {
+    app.api_client
+        .post(format!("{}{}", app.address, path))
+        .header(reqwest::header::ORIGIN, origin)
+        .header("sec-fetch-site", "cross-site")
+}
+
+/// Sends a [`cross_site_post`] with no body.
+pub async fn send_cross_site_post(app: &TestApp, path: &str, origin: &str) -> reqwest::Response {
+    cross_site_post(app, path, origin)
+        .send()
+        .await
+        .expect("Failed to execute request.")
 }
